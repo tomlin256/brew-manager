@@ -310,6 +310,11 @@ impl Stopper {
             group.interrupt();
         }
     }
+
+    /// Whether Stop was chosen.
+    pub fn stopped(&self) -> bool {
+        lock(&self.0).stopped
+    }
 }
 
 impl PartialEq for Stopper {
@@ -772,7 +777,7 @@ mod tests {
     fn a_stop_with_no_brew_running_holds_for_the_next_run() {
         let stopper = Stopper::default();
         stopper.stop();
-        assert!(lock(&stopper.0).stopped);
+        assert!(stopper.stopped());
     }
 
     #[test]

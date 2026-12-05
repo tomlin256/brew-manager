@@ -9,8 +9,9 @@
 
 //! The upgrade window as data: the tree of outdated packages with their
 //! relations and tick boxes, the phases from ticking to an upgrade's end,
-//! and every text and button the window shows. `src/app/window.rs` draws it
-//! and sends the worker what it asks for.
+//! every text and button the window shows, and what Quit does while an
+//! upgrade runs. `src/app/window.rs` draws it and sends the worker what it
+//! asks for.
 
 use crate::alerts::NAMES_SHOWN;
 use crate::brew::{Kind, Package};
@@ -24,6 +25,26 @@ pub const OUTPUT_LINES: usize = 10_000;
 
 /// The chicken box's plan when brew's dry-runs printed nothing on stdout.
 pub const NOTHING_LISTED: &str = "Homebrew listed nothing to upgrade.";
+
+/// What Quit asks while an upgrade runs.
+pub const QUIT_QUESTION: &str = "Stop the upgrade and quit?";
+
+/// What the question about Quit says under it.
+pub const QUIT_INFORMATIVE: &str =
+    "Homebrew stops as it does on Control-C in Terminal, and Brew Manager quits once it has.";
+
+/// The button that answers yes to the question about Quit.
+pub const QUIT_YES: &str = "Stop and Quit";
+
+/// What Stop and Quit does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quit {
+    /// Quit now: no upgrade runs.
+    Now,
+    /// Quit once the upgrade has ended; `stop` says whether the worker is
+    /// still to be told to stop it, as [`Window::stop`] says.
+    AfterUpgrade { stop: bool },
+}
 
 /// A row of the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -103,6 +124,19 @@ pub enum Button {
     Done,
 }
 
+impl Button {
+    /// The text on the button.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::SelectAll => "Select All",
+            Self::SelectNone => "Select None",
+            Self::Upgrade => "Upgrade…",
+            Self::Stop => "Stop",
+            Self::Done => "Done",
+        }
+    }
+}
+
 /// What the window shows around the tree or the output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
@@ -138,6 +172,8 @@ pub struct Window {
     phase: Phase,
     /// The last [`OUTPUT_LINES`] lines of the running or last upgrade.
     output: VecDeque<String>,
+    /// Whether Stop and Quit was chosen during the upgrade.
+    quitting: bool,
 }
 
 impl Default for Window {
@@ -148,6 +184,7 @@ impl Default for Window {
             ticked: BTreeSet::new(),
             phase: Phase::Browsing { notice: None },
             output: VecDeque::new(),
+            quitting: false,
         }
     }
 }
@@ -396,12 +433,15 @@ impl Window {
         }
     }
 
-    /// A line of the upgrade's output.
-    pub fn output_line(&mut self, line: &str) {
-        if self.output.len() == OUTPUT_LINES {
+    /// A line of the upgrade's output; returns whether the oldest line kept
+    /// was dropped to make room for it.
+    pub fn output_line(&mut self, line: &str) -> bool {
+        let full = self.output.len() == OUTPUT_LINES;
+        if full {
             self.output.pop_front();
         }
         self.output.push_back(line.to_owned());
+        full
     }
 
     /// The output kept, oldest first.
@@ -422,6 +462,27 @@ impl Window {
         if matches!(self.phase, Phase::Finished(_)) {
             self.phase = Phase::Browsing { notice: None };
         }
+    }
+
+    /// Whether Quit asks first: it does while an upgrade runs.
+    pub fn quit_asks(&self) -> bool {
+        matches!(self.phase, Phase::Upgrading { .. })
+    }
+
+    /// Stop and Quit was chosen: the app quits now if no upgrade runs, and
+    /// otherwise once the upgrade has ended.
+    pub fn stop_and_quit(&mut self) -> Quit {
+        if !self.quit_asks() {
+            return Quit::Now;
+        }
+        self.quitting = true;
+        Quit::AfterUpgrade { stop: self.stop() }
+    }
+
+    /// Whether the app quits once the upgrade has ended: Stop and Quit was
+    /// chosen during it.
+    pub fn quitting(&self) -> bool {
+        self.quitting
     }
 
     /// What shows around the tree or the output.
@@ -944,6 +1005,22 @@ mod tests {
     }
 
     #[test]
+    fn each_button_has_its_title() {
+        let titles = [
+            Button::SelectAll,
+            Button::SelectNone,
+            Button::Upgrade,
+            Button::Stop,
+            Button::Done,
+        ]
+        .map(Button::title);
+        assert_eq!(
+            titles,
+            ["Select All", "Select None", "Upgrade…", "Stop", "Done"]
+        );
+    }
+
+    #[test]
     fn the_box_names_up_to_three_ticked_packages() {
         let informative = |keys: &[Key]| {
             asked(keys, Ok(vec!["==> Would upgrade\n".to_owned()]))
@@ -1033,12 +1110,49 @@ mod tests {
     fn the_output_keeps_the_last_10000_lines() {
         let mut window = window();
         for line in 0..OUTPUT_LINES + 2 {
-            window.output_line(&line.to_string());
+            let dropped = window.output_line(&line.to_string());
+            assert_eq!(dropped, line >= OUTPUT_LINES, "line {line}");
         }
         let output: Vec<_> = window.output().collect();
         assert_eq!(output.len(), OUTPUT_LINES);
         assert_eq!(output[0], "2");
         assert_eq!(output[OUTPUT_LINES - 1], (OUTPUT_LINES + 1).to_string());
+    }
+
+    /// A window whose upgrade of zstd runs.
+    fn upgrading() -> Window {
+        let mut window = asked(&[formula("zstd")], Ok(vec![]));
+        window.confirm().expect("the box was showing");
+        window
+    }
+
+    #[test]
+    fn quit_asks_only_while_an_upgrade_runs() {
+        let mut window = window();
+        assert!(!window.quit_asks());
+        assert_eq!(window.stop_and_quit(), Quit::Now);
+        let mut window = upgrading();
+        assert!(window.quit_asks());
+        let request = Request::new([formula("zstd")]).expect("a request");
+        window.upgraded(&Upgraded {
+            request,
+            runs: vec![(Kind::Formula, Ended::Finished)],
+        });
+        assert!(!window.quit_asks(), "the upgrade ended");
+        assert!(!window.quitting());
+    }
+
+    #[test]
+    fn stop_and_quit_stops_once_and_quits_after_the_upgrade() {
+        let mut window = upgrading();
+        assert_eq!(window.stop_and_quit(), Quit::AfterUpgrade { stop: true });
+        assert!(window.quitting());
+        assert_eq!(window.controls().status, "Stopping…");
+        assert_eq!(window.stop_and_quit(), Quit::AfterUpgrade { stop: false });
+        let mut window = upgrading();
+        assert!(window.stop(), "Stop came first");
+        assert_eq!(window.stop_and_quit(), Quit::AfterUpgrade { stop: false });
+        assert!(window.quitting());
     }
 
     #[test]

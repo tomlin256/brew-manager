@@ -17,4 +17,5 @@ pub mod menu_model;
 pub mod schedule;
 pub mod status;
 pub mod sys;
+pub mod watch;
 pub mod worker;

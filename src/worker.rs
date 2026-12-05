@@ -30,6 +30,8 @@ pub struct Outcome {
     /// The config the check read, if it could; its interval and `notify`
     /// apply from this check on.
     pub config: Option<Config>,
+    /// The brew the check ran, if one was found.
+    pub brew: Option<PathBuf>,
     /// The outdated packages, or why the check failed.
     pub result: Result<Vec<Package>, String>,
 }
@@ -49,13 +51,23 @@ pub fn check(
         Err(error) => {
             return Outcome {
                 config: None,
+                brew: None,
                 result: Err(error),
             };
         }
     };
     let configured = brew_override.or(config.brew_path.as_deref());
-    let result = brew::find(configured, &brew::standard_paths(), config_file)
-        .and_then(|brew| Run::start(brew::outdated_command(&brew)))
+    let brew = match brew::find(configured, &brew::standard_paths(), config_file) {
+        Ok(brew) => brew,
+        Err(error) => {
+            return Outcome {
+                config: Some(config),
+                brew: None,
+                result: Err(error.to_string()),
+            };
+        }
+    };
+    let result = Run::start(brew::outdated_command(&brew))
         .and_then(|run| {
             started(run.group());
             run.wait(timeouts)
@@ -63,6 +75,7 @@ pub fn check(
         .map_err(|error| error.to_string());
     Outcome {
         config: Some(config),
+        brew: Some(brew),
         result,
     }
 }
@@ -105,6 +118,10 @@ pub struct Settings {
 pub trait Observer: Send + 'static {
     /// The status changed: a check started or finished.
     fn status(&mut self, status: &Status);
+
+    /// A check finished; called before [`Observer::status`] hears its
+    /// result.
+    fn checked(&mut self, _outcome: &Outcome) {}
 }
 
 /// The worker thread.
@@ -181,6 +198,7 @@ fn run(
                 schedule.set_interval(config.check_interval);
             }
             schedule.finished(outcome.result.is_ok(), finished);
+            observer.checked(&outcome);
             match outcome.result {
                 Ok(packages) => status.succeeded(packages, finished),
                 Err(reason) => status.failed(reason),
@@ -220,6 +238,7 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
         ),
         Err(error) => Outcome {
             config: None,
+            brew: None,
             result: Err(error.clone()),
         },
     };
@@ -240,8 +259,8 @@ fn log_line(at: SystemTime, trigger: Trigger, result: &Result<Vec<Package>, Stri
     format!("{} check ({trigger:?}): {found}", utc(at))
 }
 
-/// `time` as "2026-12-05T14:03:12Z".
-fn utc(time: SystemTime) -> String {
+/// `time` as "2026-12-05T14:03:12Z", as each log line starts.
+pub fn utc(time: SystemTime) -> String {
     let secs = time
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)

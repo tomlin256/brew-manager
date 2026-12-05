@@ -139,12 +139,28 @@ fn check_with_a_missing_brew_fails_naming_it() {
     );
 }
 
-/// Sends each status to a channel.
-struct Record(mpsc::Sender<Status>);
+/// What an observer heard from the worker, in order.
+#[derive(Debug)]
+enum Heard {
+    Status(Status),
+    /// A check finished, having run this brew.
+    Checked(Option<PathBuf>),
+}
+
+/// Sends what it hears to a channel.
+struct Record(mpsc::Sender<Heard>);
 
 impl worker::Observer for Record {
     fn status(&mut self, status: &Status) {
-        self.0.send(status.clone()).expect("the test is listening");
+        self.0
+            .send(Heard::Status(status.clone()))
+            .expect("the test is listening");
+    }
+
+    fn checked(&mut self, outcome: &worker::Outcome) {
+        self.0
+            .send(Heard::Checked(outcome.brew.clone()))
+            .expect("the test is listening");
     }
 }
 
@@ -155,9 +171,9 @@ fn after(secs: u64) -> SystemTime {
 
 /// The worker's whole run with the stand-in in `dir` and the config file
 /// `<dir>/config.toml`: starts it at `after(0)`, sends `inputs`, drops the
-/// sender and joins the thread. Returns every status it published.
-fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Status> {
-    let (status_tx, statuses) = mpsc::channel();
+/// sender and joins the thread. Returns everything the observer heard.
+fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Heard> {
+    let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
     let settings = worker::Settings {
         config_file: Ok(dir.join("config.toml")),
@@ -165,23 +181,45 @@ fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Status> {
         timeouts: Timeouts::DEFAULT,
         clock: Clock::Inputs(after(0)),
     };
-    let worker = worker::Worker::spawn(settings, input_rx, Record(status_tx));
+    let worker = worker::Worker::spawn(settings, input_rx, Record(heard_tx));
     for input in inputs {
         input_tx.send(*input).expect("the worker is listening");
     }
     drop(input_tx);
     worker.join().expect("the worker thread ends cleanly");
-    statuses.try_iter().collect()
+    heard.try_iter().collect()
 }
 
-/// Checks that `statuses` are `count` checks' worth: each a running status,
-/// then its result.
-fn assert_checks(statuses: &[Status], count: usize) {
-    assert_eq!(statuses.len(), 2 * count, "{statuses:#?}");
-    for pair in statuses.chunks(2) {
-        assert!(pair[0].running, "{:?}", pair[0]);
-        assert!(!pair[1].running, "{:?}", pair[1]);
-    }
+/// Checks that `heard` is `count` checks' worth, each a running status, the
+/// check's brew, then its result; returns the results.
+fn assert_checks(heard: &[Heard], count: usize) -> Vec<&Status> {
+    assert_eq!(heard.len(), 3 * count, "{heard:#?}");
+    heard
+        .chunks(3)
+        .map(|check| match check {
+            [
+                Heard::Status(start),
+                Heard::Checked(_),
+                Heard::Status(result),
+            ] => {
+                assert!(start.running, "{start:?}");
+                assert!(!result.running, "{result:?}");
+                result
+            }
+            other => panic!("not a check: {other:#?}"),
+        })
+        .collect()
+}
+
+/// The brew each check ran.
+fn brews(heard: &[Heard]) -> Vec<Option<PathBuf>> {
+    heard
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Checked(brew) => Some(brew.clone()),
+            Heard::Status(_) => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -195,30 +233,33 @@ fn a_due_tick_gives_one_check_and_a_tick_before_it_none() {
         },
     );
     let interval = 6 * 3600;
-    let statuses = run_worker(
-        dir.path(),
-        &brew,
-        &[
-            Input::Tick(after(interval - 1)),
-            Input::Tick(after(interval)),
-        ],
-    );
+    let ticks = [interval - 1, interval].map(|secs| Input::Tick(after(secs)));
+    let heard = run_worker(dir.path(), &brew, &ticks);
     assert_eq!(runs(dir.path()), 2, "the start's check and the due one");
-    assert_checks(&statuses, 2);
-    let last = statuses.last().expect("a status");
-    let good = last.last_good.as_ref().expect("a good check");
+    let results = assert_checks(&heard, 2);
+    let good = results[1].last_good.as_ref().expect("a good check");
     assert_eq!(good.at, after(interval));
     assert_eq!(good.packages.len(), 2);
-    assert_eq!(last.failure, None);
+    assert_eq!(results[1].failure, None);
+}
+
+#[test]
+fn the_observer_hears_the_brew_each_check_ran() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let heard = run_worker(dir.path(), &brew, &[Input::CheckNow(after(10))]);
+    assert_eq!(brews(&heard), [Some(brew.clone()), Some(brew)]);
 }
 
 #[test]
 fn check_now_gives_a_check() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &EMPTY);
-    let statuses = run_worker(dir.path(), &brew, &[Input::CheckNow(after(10))]);
+    let heard = run_worker(dir.path(), &brew, &[Input::CheckNow(after(10))]);
     assert_eq!(runs(dir.path()), 2, "the start's check and Check Now's");
-    assert_checks(&statuses, 2);
+    let results = assert_checks(&heard, 2);
+    let good = results[1].last_good.as_ref().expect("a good check");
+    assert_eq!(good.at, after(10));
 }
 
 #[test]
@@ -227,9 +268,27 @@ fn check_now_pressed_during_a_check_gives_no_second_check() {
     let brew = stand_in(dir.path(), &EMPTY);
     // On the input clock a check takes no time: the start's check ran at
     // after(0), which is when this press happened.
-    let statuses = run_worker(dir.path(), &brew, &[Input::CheckNow(after(0))]);
+    let heard = run_worker(dir.path(), &brew, &[Input::CheckNow(after(0))]);
     assert_eq!(runs(dir.path()), 1);
-    assert_checks(&statuses, 1);
+    assert_checks(&heard, 1);
+}
+
+#[test]
+fn homebrew_changes_give_one_check_once_they_are_30_s_quiet() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    // The second change restarts the quiet time: the check is due at 140 s.
+    let inputs = [
+        Input::HomebrewChanged(after(100)),
+        Input::HomebrewChanged(after(110)),
+        Input::Tick(after(139)),
+        Input::Tick(after(140)),
+    ];
+    let heard = run_worker(dir.path(), &brew, &inputs);
+    assert_eq!(runs(dir.path()), 2, "the start's check and the change's");
+    let results = assert_checks(&heard, 2);
+    let good = results[1].last_good.as_ref().expect("a good check");
+    assert_eq!(good.at, after(140));
 }
 
 #[test]
@@ -241,14 +300,15 @@ fn a_failing_brew_gives_a_status_carrying_the_failure() {
         ..EMPTY
     };
     let brew = stand_in(dir.path(), &failing);
-    let statuses = run_worker(dir.path(), &brew, &[]);
+    let heard = run_worker(dir.path(), &brew, &[]);
     assert_eq!(runs(dir.path()), 1);
-    assert_checks(&statuses, 1);
+    let results = assert_checks(&heard, 1);
     assert_eq!(
-        statuses[1].failure.as_deref(),
+        results[0].failure.as_deref(),
         Some("brew exited with status 1\nError: no network")
     );
-    assert_eq!(statuses[1].last_good, None);
+    assert_eq!(results[0].last_good, None);
+    assert_eq!(brews(&heard), [Some(brew)], "the failed check ran it");
 }
 
 #[test]
@@ -261,13 +321,13 @@ fn failed_checks_are_retried_after_1_then_2_min() {
     };
     let brew = stand_in(dir.path(), &failing);
     let ticks = [59, 60, 179, 180].map(|secs| Input::Tick(after(secs)));
-    let statuses = run_worker(dir.path(), &brew, &ticks);
+    let heard = run_worker(dir.path(), &brew, &ticks);
     assert_eq!(
         runs(dir.path()),
         3,
         "the start, then retries at 1 and 3 min"
     );
-    assert_checks(&statuses, 3);
+    assert_checks(&heard, 3);
 }
 
 #[test]
@@ -276,13 +336,13 @@ fn the_config_interval_applies_from_the_check_that_read_it() {
     let brew = stand_in(dir.path(), &EMPTY);
     std::fs::write(dir.path().join("config.toml"), "check_interval_hours = 1\n").expect("write");
     let ticks = [3599, 3600].map(|secs| Input::Tick(after(secs)));
-    let statuses = run_worker(dir.path(), &brew, &ticks);
+    let heard = run_worker(dir.path(), &brew, &ticks);
     assert_eq!(
         runs(dir.path()),
         2,
         "the start's check and one an hour later"
     );
-    assert_checks(&statuses, 2);
+    assert_checks(&heard, 2);
 }
 
 #[test]
@@ -290,12 +350,13 @@ fn a_bad_config_fails_the_check_without_running_brew() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &EMPTY);
     std::fs::write(dir.path().join("config.toml"), "check_interval_hours = 0\n").expect("write");
-    let statuses = run_worker(dir.path(), &brew, &[]);
+    let heard = run_worker(dir.path(), &brew, &[]);
     assert_eq!(runs(dir.path()), 0);
-    assert_checks(&statuses, 1);
-    let failure = statuses[1].failure.as_deref().expect("a failure");
+    let results = assert_checks(&heard, 1);
+    let failure = results[0].failure.as_deref().expect("a failure");
     assert!(
         failure.contains("check_interval_hours must be"),
         "{failure}"
     );
+    assert_eq!(brews(&heard), [None], "no brew was run");
 }

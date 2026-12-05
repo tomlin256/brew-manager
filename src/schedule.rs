@@ -19,6 +19,11 @@
 //!   in a row, capped at the interval.
 //! - Check Now starts a check at once, unless the press came before the last
 //!   check finished: that check answers it.
+//! - Alerts becoming allowed (macOS has just allowed notifications) start a
+//!   check at once, unless a check knew: the worker decides a check's alerts
+//!   after its finish, so the running check knows, and so does the last one
+//!   if it finished after. A tie on the clock starts the check, since it
+//!   cannot say which came first.
 //! - Each Homebrew change restarts a quiet timer; a check starts when it
 //!   expires. Changes during a check count.
 //! - A wall clock earlier than the time a wait started from makes the check
@@ -48,6 +53,8 @@ pub enum Trigger {
     Schedule,
     /// Homebrew changed and has been quiet since.
     HomebrewChanged,
+    /// Alerts became allowed after the last check had decided its own.
+    AlertsAllowed,
 }
 
 /// A check that is due `after` the time `from`, or at once if the wall clock
@@ -83,6 +90,8 @@ pub struct Schedule {
     failures: u32,
     /// Check Now was pressed and no check has answered it yet.
     check_now: bool,
+    /// Alerts became allowed and no check has decided its alerts since.
+    alerts_allowed: bool,
     /// When the quiet timer expires, if Homebrew changed.
     quiet_until: Option<SystemTime>,
 }
@@ -97,6 +106,7 @@ impl Schedule {
             next: None,
             failures: 0,
             check_now: false,
+            alerts_allowed: false,
             quiet_until: None,
         }
     }
@@ -131,6 +141,18 @@ impl Schedule {
         }
     }
 
+    /// Alerts became allowed at `at`. A check starts at once, unless a check
+    /// knew: the worker decides a check's alerts after its finish, so the
+    /// running check knows, and so does the last one if it finished after
+    /// `at`. A tie on the clock cannot say which came first, so it starts a
+    /// check.
+    pub fn alerts_allowed(&mut self, at: SystemTime) {
+        let known = self.running.is_some() || self.last_finish.is_some_and(|end| at < end);
+        if !known {
+            self.alerts_allowed = true;
+        }
+    }
+
     /// Homebrew changed at `at`: the quiet timer restarts from then.
     pub fn homebrew_changed(&mut self, at: SystemTime) {
         let until = at.checked_add(QUIET).unwrap_or(at);
@@ -146,6 +168,7 @@ impl Schedule {
         let trigger = self.due(now)?;
         self.running = Some(now);
         self.check_now = false;
+        self.alerts_allowed = false;
         if self
             .quiet_until
             .is_some_and(|until| quiet_expired(until, now))
@@ -162,6 +185,9 @@ impl Schedule {
         };
         if self.check_now {
             return Some(Trigger::CheckNow);
+        }
+        if self.alerts_allowed {
+            return Some(Trigger::AlertsAllowed);
         }
         if next.is_due(now) {
             return Some(next.trigger);
@@ -361,6 +387,55 @@ mod tests {
         schedule.finished(true, t(110));
         schedule.check_now(t(105));
         assert_eq!(schedule.start_due(t(111)), None);
+    }
+
+    #[test]
+    fn alerts_allowed_after_a_check_finished_start_a_check() {
+        let mut schedule = after_one_good_check();
+        schedule.alerts_allowed(t(100));
+        assert_eq!(schedule.next_wake(t(100)), Duration::ZERO);
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::AlertsAllowed));
+        schedule.finished(true, t(101));
+        assert_eq!(schedule.start_due(t(102)), None);
+    }
+
+    #[test]
+    fn alerts_allowed_before_a_check_finished_are_known_to_it() {
+        let mut schedule = after_one_good_check();
+        schedule.alerts_allowed(t(0));
+        assert_eq!(schedule.start_due(t(2)), None);
+    }
+
+    #[test]
+    fn alerts_allowed_as_a_check_finished_start_a_check_though_a_press_does_not() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(1));
+        assert_eq!(
+            schedule.start_due(t(1)),
+            None,
+            "the check answers the press"
+        );
+        schedule.alerts_allowed(t(1));
+        assert_eq!(schedule.start_due(t(1)), Some(Trigger::AlertsAllowed));
+    }
+
+    #[test]
+    fn alerts_allowed_during_a_check_are_known_to_it() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        schedule.start_due(t(100));
+        schedule.alerts_allowed(t(101));
+        schedule.finished(true, t(110));
+        assert_eq!(schedule.start_due(t(110)), None);
+    }
+
+    #[test]
+    fn alerts_allowed_before_the_first_check_are_known_to_it() {
+        let mut schedule = Schedule::new(INTERVAL);
+        schedule.alerts_allowed(t(0));
+        assert_eq!(schedule.start_due(t(0)), Some(Trigger::Start));
+        schedule.finished(true, t(1));
+        assert_eq!(schedule.start_due(t(1)), None);
     }
 
     #[test]

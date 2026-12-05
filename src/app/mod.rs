@@ -63,8 +63,9 @@ impl Ui {
 }
 
 /// What the app does with the worker's news, on the worker thread: it hands
-/// each status to the main queue to be drawn, and after each check watches
-/// Homebrew at the brew the check ran.
+/// each status to the main queue to be drawn, asks macOS whether it may post
+/// as each check starts, posts the worker's alerts, and after each check
+/// watches Homebrew at the brew the check ran.
 struct AppObserver {
     follower: Follower,
     /// `None` when the app runs without its bundle.
@@ -73,8 +74,9 @@ struct AppObserver {
 
 impl Observer for AppObserver {
     fn status(&mut self, status: &Status) {
-        // Ask macOS again as each check starts: its answer arrives before
-        // the check ends, so a change in System Settings applies to it.
+        // Ask macOS again as each check starts. The answer usually comes
+        // while brew runs, so a change made in System Settings applies to
+        // this check; a yes that comes later gets a check of its own.
         if let (true, Some(notifier)) = (status.running, &self.notifier) {
             notifier.ask();
         }
@@ -117,13 +119,13 @@ pub fn run(settings: Settings) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     let (inputs, receiver) = mpsc::channel();
-    // Once macOS allows notifications, a check runs at once, so the list
-    // need not wait for the schedule. When they are allowed already, the
-    // answer comes during the first check, which then answers this too.
+    // When macOS's answer turns to yes, the worker hears that alerts are
+    // allowed, and checks again unless its last check knew already, so the
+    // list need not wait for the schedule.
     let allowed = inputs.clone();
     let notifier = Notifier::new(move || {
         // Fails only once the worker has ended.
-        let _ = allowed.send(Input::CheckNow(SystemTime::now()));
+        let _ = allowed.send(Input::AlertsAllowed(SystemTime::now()));
     });
     if notifier.is_none() {
         eprintln!(

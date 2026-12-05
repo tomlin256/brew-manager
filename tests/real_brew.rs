@@ -27,6 +27,7 @@ fn real_brew_outdated_exits_0_and_parses() {
     let run = Run::start(command).unwrap_or_else(|e| panic!("{e}"));
     let packages = run
         .wait(Timeouts::DEFAULT)
+        .and_then(brew::packages)
         .unwrap_or_else(|e| panic!("{e}"));
     for package in &packages {
         assert!(!package.name.is_empty(), "{package:?}");

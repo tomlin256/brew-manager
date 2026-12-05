@@ -73,6 +73,7 @@ pub fn check(
             started(run.group());
             run.wait(timeouts)
         })
+        .and_then(brew::packages)
         .map_err(|error| error.to_string());
     Outcome {
         config: Some(config),

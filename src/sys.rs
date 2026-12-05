@@ -9,18 +9,42 @@
 
 #![allow(unsafe_code)]
 
-//! Safe wrappers over the libc calls that run a process group: `killpg` and
-//! `waitid`. Outside `src/app/`, this is the only module allowed `unsafe`.
+//! Safe wrappers over the libc calls that run brew in a session of its own:
+//! `setsid`, `killpg` and `waitid`. Outside `src/app/`, this is the only
+//! module allowed `unsafe`.
 
 use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 /// A signal that ends a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
+    /// SIGINT: what Control-C sends in a terminal.
+    Int,
     /// SIGTERM: asks the process to stop.
     Term,
     /// SIGKILL: stops the process.
     Kill,
+}
+
+/// Has `command` start its process in a session of its own: the leader of a
+/// new session and of a new process group, whose ids are its pid, with no
+/// controlling terminal. Nothing it starts can then wait on a terminal this
+/// process may have, as sudo would to ask for a password.
+pub fn new_session(command: &mut Command) {
+    // SAFETY: the closure runs in the child between fork and exec, where only
+    // async-signal-safe calls are allowed. It calls setsid, which is one, and
+    // on failure builds an io::Error from errno, which allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
 }
 
 /// Sends `signal` to every process in the process group `pgid`.
@@ -34,6 +58,7 @@ pub fn kill_group(pgid: u32, signal: Signal) -> io::Result<()> {
         .filter(|&pgid| pgid > 1)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such process group"))?;
     let signal = match signal {
+        Signal::Int => libc::SIGINT,
         Signal::Term => libc::SIGTERM,
         Signal::Kill => libc::SIGKILL,
     };
@@ -74,6 +99,16 @@ pub fn wait_exit_unreaped(pid: u32) -> io::Result<()> {
     }
 }
 
+/// The id of the session `pid` is in: its leader's pid.
+#[cfg(test)]
+pub(crate) fn session_of(pid: u32) -> io::Result<u32> {
+    let pid =
+        libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: getsid takes an integer and reads or writes no memory.
+    let session = unsafe { libc::getsid(pid) };
+    u32::try_from(session).map_err(|_| io::Error::last_os_error())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +138,43 @@ mod tests {
         let mut child = sleeper_in_own_group();
         kill_group(child.id(), Signal::Term).expect("killpg succeeds");
         assert_eq!(child.wait().expect("wait").signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn int_ends_a_process_that_does_not_handle_it() {
+        let mut child = sleeper_in_own_group();
+        kill_group(child.id(), Signal::Int).expect("killpg succeeds");
+        assert_eq!(child.wait().expect("wait").signal(), Some(libc::SIGINT));
+    }
+
+    #[test]
+    fn a_new_session_leads_its_own_group_with_no_terminal() {
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("86400")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        new_session(&mut command);
+        let mut child = command.spawn().expect("sleep starts");
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+        let session = session_of(child.id());
+        // SAFETY: getpgid takes an integer and reads or writes no memory.
+        let group = unsafe { libc::getpgid(pid) };
+        let tty = Command::new("/bin/ps")
+            .args(["-o", "tty=", "-p", &child.id().to_string()])
+            .output()
+            .expect("ps runs");
+        // By pid, so the sleeper ends even if it leads no group.
+        child.kill().expect("kill succeeds");
+        child.wait().expect("wait");
+        assert_eq!(
+            session.expect("getsid succeeds"),
+            child.id(),
+            "the session's id"
+        );
+        assert_eq!(group, pid, "the process group's id");
+        assert_eq!(String::from_utf8_lossy(&tty.stdout).trim(), "??");
     }
 
     #[test]

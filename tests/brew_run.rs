@@ -8,12 +8,13 @@
 // =============================================================================
 
 //! `brew::Run` with the stand-in `brew` (`tests/fixtures/fake-brew`) as a real
-//! process: exit statuses, output, the time limits and cancelling its group.
+//! process: exit statuses, output apart and as lines, the time limits, cancelling
+//! its group, and the session it runs in.
 //!
 //! A blocked stand-in writes its pids to a FIFO once its child has started,
 //! so a test knows the run is under way without sleeping or polling.
 
-use brew_manager::brew::{self, CheckError, Kind, Run, Timeouts};
+use brew_manager::brew::{self, Kind, Run, RunError, Timeouts};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,9 +38,9 @@ fn fake_brew() -> Command {
     brew::outdated_command(&fixtures().join("fake-brew"))
 }
 
-fn run(command: Command) -> Result<Vec<brew::Package>, CheckError> {
+fn run(command: Command) -> Result<Vec<brew::Package>, RunError> {
     match Run::start(command) {
-        Ok(run) => run.wait(NEVER),
+        Ok(run) => run.wait(NEVER).and_then(brew::packages),
         Err(error) => panic!("the stand-in did not start: {error}"),
     }
 }
@@ -53,6 +54,18 @@ struct Blocked {
 }
 
 fn start_blocked(env: &[(&str, &str)]) -> Blocked {
+    start_blocked_with(Run::start, env)
+}
+
+/// A stand-in blocked as for [`start_blocked`], its output read as lines.
+fn start_blocked_lines(env: &[(&str, &str)]) -> Blocked {
+    start_blocked_with(Run::start_lines, env)
+}
+
+fn start_blocked_with(
+    start: fn(Command) -> Result<Run, RunError>,
+    env: &[(&str, &str)],
+) -> Blocked {
     let dir = tempfile::tempdir().expect("temp dir");
     let fifo = dir.path().join("pids");
     let made = Command::new("/usr/bin/mkfifo")
@@ -64,7 +77,7 @@ fn start_blocked(env: &[(&str, &str)]) -> Blocked {
     command
         .env("FAKE_BREW_BLOCK", &fifo)
         .envs(env.iter().copied());
-    let run = Run::start(command).unwrap_or_else(|e| panic!("the stand-in did not start: {e}"));
+    let run = start(command).unwrap_or_else(|e| panic!("the stand-in did not start: {e}"));
     // Opening the FIFO waits for the stand-in to open it for writing.
     let pids = std::fs::read_to_string(&fifo).expect("read the FIFO");
     let pids: Vec<u32> = pids
@@ -120,7 +133,7 @@ fn exit_1_fails_with_the_status_and_the_last_5_stderr_lines() {
         "one\ntwo\nthree\nfour\nfive\nsix\nseven",
     );
     let error = run(command).expect_err("the check fails");
-    let CheckError::Exit { status, stderr } = &error else {
+    let RunError::Exit { status, stderr } = &error else {
         panic!("not an exit failure: {error:?}");
     };
     assert_eq!(status.code(), Some(1));
@@ -178,7 +191,7 @@ fn terminate_stops_the_group_and_the_run_returns_once_the_pipes_close() {
     let waiting = thread::spawn(move || blocked.run.wait(NEVER));
     group.terminate();
     let result = waiting.join().expect("the run's thread");
-    let Err(CheckError::Cancelled(status)) = result else {
+    let Err(RunError::Cancelled(status)) = result else {
         panic!("not cancelled: {result:?}");
     };
     assert_eq!(status.signal(), Some(libc::SIGTERM));
@@ -192,7 +205,7 @@ fn kill_stops_a_group_that_ignores_term() {
     group.terminate();
     group.kill();
     let result = waiting.join().expect("the run's thread");
-    let Err(CheckError::Cancelled(status)) = result else {
+    let Err(RunError::Cancelled(status)) = result else {
         panic!("not cancelled: {result:?}");
     };
     // Ended by SIGKILL: SIGTERM was ignored.
@@ -206,7 +219,7 @@ fn past_the_time_limit_the_group_gets_term() {
         run: Duration::ZERO,
         ..NEVER
     });
-    let Err(CheckError::TimedOut { limit, status }) = result else {
+    let Err(RunError::TimedOut { limit, status }) = result else {
         panic!("not timed out: {result:?}");
     };
     assert_eq!(limit, Duration::ZERO);
@@ -221,7 +234,7 @@ fn kill_follows_term_after_its_grace_period() {
         after_term: Duration::ZERO,
         after_kill: HOUR,
     });
-    let Err(CheckError::TimedOut { status, .. }) = result else {
+    let Err(RunError::TimedOut { status, .. }) = result else {
         panic!("not timed out: {result:?}");
     };
     assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGKILL));
@@ -245,7 +258,7 @@ fn the_run_stops_waiting_when_the_pipes_outlive_kill() {
         killed.success(),
         "the escaped child {child_pid} was still there"
     );
-    let Err(CheckError::TimedOut { limit, status }) = result else {
+    let Err(RunError::TimedOut { limit, status }) = result else {
         panic!("not timed out: {result:?}");
     };
     assert_eq!(limit, Duration::ZERO);
@@ -258,8 +271,103 @@ fn signals_after_the_run_has_finished_do_nothing() {
     command.env("FAKE_BREW_JSON", fixtures().join("outdated-empty.json"));
     let run = Run::start(command).unwrap_or_else(|e| panic!("start: {e}"));
     let group = run.group();
-    assert_eq!(run.wait(NEVER).expect("succeeds"), []);
+    let packages = run.wait(NEVER).and_then(brew::packages);
+    assert_eq!(packages.expect("succeeds"), []);
     // The stand-in is reaped and its pid may be reused: nothing is sent.
     group.terminate();
     group.kill();
+}
+
+/// Runs the stand-in with its output as lines, writing `lines` (`out:` and
+/// `err:` lines) through `FAKE_BREW_LINES`, and returns what it handed over.
+fn run_lines(lines: &[u8], env: &[(&str, &str)]) -> (Result<(), RunError>, Vec<String>) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("lines");
+    std::fs::write(&file, lines).expect("write the lines");
+    let mut command = fake_brew();
+    command
+        .env("FAKE_BREW_LINES", &file)
+        .envs(env.iter().copied());
+    let run =
+        Run::start_lines(command).unwrap_or_else(|e| panic!("the stand-in did not start: {e}"));
+    let mut seen = Vec::new();
+    let result = run.wait_lines(NEVER, |line| seen.push(line.to_owned()));
+    (result, seen)
+}
+
+#[test]
+fn lines_keep_the_order_brew_wrote_them_in() {
+    let (result, lines) = run_lines(
+        b"out:==> Upgrading 1 outdated package:\nerr:Warning: one\nout:wget 1.24.5 -> 1.25.0\n\
+          err:Warning: two\nout:==> Summary\n",
+        &[],
+    );
+    result.expect("the run succeeds");
+    assert_eq!(
+        lines,
+        [
+            "==> Upgrading 1 outdated package:",
+            "Warning: one",
+            "wget 1.24.5 -> 1.25.0",
+            "Warning: two",
+            "==> Summary"
+        ]
+    );
+}
+
+#[test]
+fn carriage_returns_and_bad_utf8_arrive_as_lines() {
+    let (result, lines) = run_lines(b"out:50%\r100%\nerr:caf\xff\n", &[]);
+    result.expect("the run succeeds");
+    assert_eq!(lines, ["50%", "100%", "caf\u{fffd}"]);
+}
+
+#[test]
+fn a_failing_run_of_lines_carries_its_last_lines() {
+    let (result, lines) = run_lines(
+        b"out:1\nerr:2\nout:3\nerr:4\nout:5\nerr:6\nout:7\n",
+        &[("FAKE_BREW_EXIT", "1")],
+    );
+    assert_eq!(lines, ["1", "2", "3", "4", "5", "6", "7"]);
+    let Err(RunError::Exit { status, stderr }) = result else {
+        panic!("not an exit failure: {result:?}");
+    };
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(stderr, ["3", "4", "5", "6", "7"]);
+}
+
+#[test]
+fn interrupt_stops_a_run_as_control_c_would() {
+    let blocked = start_blocked_lines(&[]);
+    let group = blocked.run.group();
+    let waiting = thread::spawn(move || {
+        let mut lines = Vec::new();
+        let result = blocked
+            .run
+            .wait_lines(NEVER, |line| lines.push(line.to_owned()));
+        (result, lines)
+    });
+    group.interrupt();
+    let (result, lines) = waiting.join().expect("the run's thread");
+    assert_eq!(lines, ["Interrupted"]);
+    let Err(RunError::Cancelled(status)) = result else {
+        panic!("not cancelled: {result:?}");
+    };
+    assert_eq!(status.code(), Some(130));
+}
+
+/// Run from a terminal, this shows brew does not get it as its controlling
+/// terminal; without one there is nothing to lose, and the session brew leads
+/// is pinned by the unit test `brew_leads_a_session_of_its_own`.
+#[test]
+fn brew_runs_with_no_controlling_terminal() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let tty = dir.path().join("tty");
+    let mut command = fake_brew();
+    command
+        .env("FAKE_BREW_JSON", fixtures().join("outdated-empty.json"))
+        .env("FAKE_BREW_TTY", &tty);
+    assert_eq!(run(command).expect("the check succeeds"), []);
+    let tty = std::fs::read_to_string(&tty).expect("the stand-in wrote its terminal");
+    assert_eq!(tty.trim(), "??");
 }

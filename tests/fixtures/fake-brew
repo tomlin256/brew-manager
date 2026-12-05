@@ -12,14 +12,20 @@
 # It accepts only `outdated --json=v2` (else it exits 64), and then:
 #
 #   FAKE_BREW_LOG          appends its arguments, one line per run, to this file
+#   FAKE_BREW_TTY          writes its controlling terminal, as `ps -o tty=`
+#                          prints it (`??` for none), to this file
 #   FAKE_BREW_JSON         prints this file on stdout
+#   FAKE_BREW_LINES        names a file of lines `out:TEXT` and `err:TEXT`: writes
+#                          each TEXT, in order, to stdout or stderr
 #   FAKE_BREW_STDERR       writes this text, and a newline, on stderr
 #   FAKE_BREW_EXIT         exits with this status (default 0)
 #   FAKE_BREW_BLOCK        names a FIFO: starts a child that holds stdout and
 #                          stderr, writes "<its own pid> <the child's pid>" to
-#                          the FIFO, and waits until signalled. Whatever goes
-#                          wrong first is written to the FIFO instead, so a
-#                          test reading it never waits for nothing
+#                          the FIFO, and waits until signalled. On SIGINT it
+#                          prints "Interrupted", ends the child and exits 130,
+#                          as brew stops on Control-C. Whatever goes wrong
+#                          first is written to the FIFO instead, so a test
+#                          reading it never waits for nothing
 #   FAKE_BREW_IGNORE_TERM  with FAKE_BREW_BLOCK, ignores SIGTERM, and so does
 #                          the child
 #   FAKE_BREW_ESCAPE       with FAKE_BREW_BLOCK, starts the child in a process
@@ -37,6 +43,10 @@ if [ -n "$FAKE_BREW_LOG" ]; then
   echo "$*" >> "$FAKE_BREW_LOG"
 fi
 
+if [ -n "$FAKE_BREW_TTY" ]; then
+  /bin/ps -o tty= -p $$ > "$FAKE_BREW_TTY"
+fi
+
 if [ -n "$FAKE_BREW_BLOCK" ]; then
   if [ -n "$FAKE_BREW_IGNORE_TERM" ]; then
     trap '' TERM
@@ -47,6 +57,8 @@ if [ -n "$FAKE_BREW_BLOCK" ]; then
   sleep 86400 &
   child=$!
   set +m
+  # A child started with `&` ignores SIGINT, so it is ended here.
+  trap 'echo Interrupted; kill "$child" 2>/dev/null; exit 130' INT
   echo "$$ $child" > "$FAKE_BREW_BLOCK"
   wait
   exit 0
@@ -54,6 +66,15 @@ fi
 
 if [ -n "$FAKE_BREW_JSON" ]; then
   cat "$FAKE_BREW_JSON"
+fi
+if [ -n "$FAKE_BREW_LINES" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      out:*) printf '%s\n' "${line#out:}" ;;
+      err:*) printf '%s\n' "${line#err:}" >&2 ;;
+      *) echo "fake-brew: a line without out: or err: in $FAKE_BREW_LINES" >&2; exit 65 ;;
+    esac
+  done < "$FAKE_BREW_LINES"
 fi
 if [ -n "$FAKE_BREW_STDERR" ]; then
   printf '%s\n' "$FAKE_BREW_STDERR" >&2

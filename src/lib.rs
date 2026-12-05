@@ -21,4 +21,5 @@ pub mod status;
 pub mod sys;
 pub mod upgrade;
 pub mod watch;
+pub mod window_model;
 pub mod worker;

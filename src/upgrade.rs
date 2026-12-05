@@ -92,18 +92,10 @@ impl Batch<'_> {
         self.names
     }
 
-    /// `--formula` or `--cask`.
-    pub fn kind_option(&self) -> &'static str {
-        match self.kind {
-            Kind::Formula => "--formula",
-            Kind::Cask => "--cask",
-        }
-    }
-
     /// `--formula a b` or `--cask c`: what follows `brew upgrade --dry-run`
     /// or `brew upgrade --yes`, as text.
     pub fn args(&self) -> String {
-        std::iter::once(self.kind_option())
+        std::iter::once(self.kind.option())
             .chain(self.names.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ")
@@ -137,7 +129,7 @@ impl Batch<'_> {
     fn command(&self, brew: &Path, mode: &str) -> Command {
         let mut command = Command::new(brew);
         command
-            .args(["upgrade", mode, self.kind_option()])
+            .args(["upgrade", mode, self.kind.option()])
             .args(self.names);
         command
     }

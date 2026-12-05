@@ -91,6 +91,9 @@ pub enum Input {
     CheckNow(SystemTime),
     /// Something changed under Homebrew's prefix.
     HomebrewChanged(SystemTime),
+    /// The observer can post alerts from this time on: macOS has just
+    /// allowed notifications.
+    AlertsAllowed(SystemTime),
 }
 
 /// Where the worker thread's idea of the time comes from.
@@ -126,7 +129,9 @@ pub trait Observer: Send + 'static {
 
     /// Whether alerts can be posted now: the app runs from its bundle and
     /// macOS allows its notifications. While they cannot, the worker neither
-    /// posts nor records any package as reported. The default is no.
+    /// posts nor records any package as reported. The default is no. When
+    /// they become possible, the observer sends [`Input::AlertsAllowed`], so
+    /// the list need not wait for the next check.
     fn alerts_on(&self) -> bool {
         false
     }
@@ -201,11 +206,14 @@ fn run(
             status.started();
             observer.status(&status);
             let mut outcome = run_check(settings, running);
-            alert(settings, &mut outcome, &mut observer);
+            // The check ends before its alerts are decided, so alerts allowed
+            // while they are come at or after the end, and get a check of
+            // their own (see `Schedule::alerts_allowed`).
             let finished = match settings.clock {
                 Clock::Wall => SystemTime::now(),
                 Clock::Inputs(_) => now,
             };
+            alert(settings, &mut outcome, &mut observer);
             eprintln!("{}", log_line(finished, trigger, &outcome.result));
             if let Some(config) = &outcome.config {
                 schedule.set_interval(config.check_interval);
@@ -231,6 +239,10 @@ fn run(
             }
             Ok(Input::HomebrewChanged(at)) => {
                 schedule.homebrew_changed(at);
+                input_time = input_time.max(at);
+            }
+            Ok(Input::AlertsAllowed(at)) => {
+                schedule.alerts_allowed(at);
                 input_time = input_time.max(at);
             }
             Err(RecvTimeoutError::Timeout) => {}

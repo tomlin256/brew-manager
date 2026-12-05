@@ -9,7 +9,7 @@
 
 //! The `brew-manager` binary's command line, run as a real process.
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_brew-manager"))
@@ -162,4 +162,34 @@ fn check_once_with_a_bad_config_exits_1_naming_the_key() {
             "{line}"
         );
     }
+}
+
+/// The app as the bare binary, which has no bundle identifier and so cannot
+/// post: its log says notifications are off before the first check's line.
+#[test]
+fn the_bare_app_logs_that_notifications_are_off() {
+    use std::io::{BufRead as _, BufReader};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut app = Command::new(env!("CARGO_BIN_EXE_brew-manager"))
+        .arg("--config")
+        .arg(dir.path().join("config.toml"))
+        .arg("--brew")
+        .arg(fixtures().join("fake-brew"))
+        .envs([json("outdated-pinned.json")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("brew-manager starts");
+    let off = format!(" {}", brew_manager::app::notifications::NO_BUNDLE);
+    // The first check logs a line once it ends, so reading stops by then.
+    let found = BufReader::new(app.stderr.take().expect("stderr is piped"))
+        .lines()
+        .map(|line| line.expect("the log is UTF-8"))
+        .find(|line| line.ends_with(&off) || line.contains(" check ("));
+    app.kill().expect("the app is stopped");
+    app.wait().expect("the app ends");
+    let line = found.expect("a log line before the app ended");
+    let stamp = line.strip_suffix(&off).unwrap_or_else(|| panic!("{line}"));
+    assert_eq!(stamp.len(), "2026-12-05T14:43:40Z".len(), "{line}");
+    assert!(stamp.ends_with('Z'), "{line}");
 }

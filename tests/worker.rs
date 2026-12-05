@@ -149,12 +149,17 @@ enum Heard {
     Alert(String),
 }
 
-/// Sends what it hears to a channel. It can post alerts when `alerts` is
-/// set.
+/// Sends what it hears to a channel. It can post alerts from the check
+/// numbered `alerts_from` on, counting from 0.
 struct Record {
     heard: mpsc::Sender<Heard>,
-    alerts: bool,
+    alerts_from: usize,
+    /// The checks finished so far.
+    checks: usize,
 }
+
+/// An `alerts_from` for an observer that never posts.
+const NEVER: usize = usize::MAX;
 
 impl worker::Observer for Record {
     fn status(&mut self, status: &Status) {
@@ -164,13 +169,14 @@ impl worker::Observer for Record {
     }
 
     fn checked(&mut self, outcome: &worker::Outcome) {
+        self.checks += 1;
         self.heard
             .send(Heard::Checked(outcome.brew.clone()))
             .expect("the test is listening");
     }
 
     fn alerts_on(&self) -> bool {
-        self.alerts
+        self.checks >= self.alerts_from
     }
 
     fn alert(&mut self, text: &str) {
@@ -189,11 +195,17 @@ fn after(secs: u64) -> SystemTime {
 /// `<dir>/config.toml`: starts it at `after(0)`, sends `inputs`, drops the
 /// sender and joins the thread. Returns everything the observer heard.
 fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Heard> {
-    run_worker_alerting(dir, brew, inputs, false)
+    run_worker_alerting(dir, brew, inputs, NEVER)
 }
 
-/// [`run_worker`] with an observer that can post alerts if `alerts` is set.
-fn run_worker_alerting(dir: &Path, brew: &Path, inputs: &[Input], alerts: bool) -> Vec<Heard> {
+/// [`run_worker`] with an observer that can post alerts from the check
+/// numbered `alerts_from` on, counting from 0.
+fn run_worker_alerting(
+    dir: &Path,
+    brew: &Path,
+    inputs: &[Input],
+    alerts_from: usize,
+) -> Vec<Heard> {
     let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
     let settings = worker::Settings {
@@ -204,7 +216,8 @@ fn run_worker_alerting(dir: &Path, brew: &Path, inputs: &[Input], alerts: bool) 
     };
     let observer = Record {
         heard: heard_tx,
-        alerts,
+        alerts_from,
+        checks: 0,
     };
     let worker = worker::Worker::spawn(settings, input_rx, observer);
     for input in inputs {
@@ -416,7 +429,7 @@ const PINNED: Stand<'static> = Stand {
 fn new_packages_are_posted_once() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &PINNED);
-    let heard = run_worker_alerting(dir.path(), &brew, &[Input::CheckNow(after(10))], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[Input::CheckNow(after(10))], 0);
     assert_checks(&heard, 2);
     assert_eq!(
         alerts(&heard),
@@ -432,9 +445,9 @@ fn new_packages_are_posted_once() {
 fn a_restart_posts_nothing_new() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &PINNED);
-    let first = run_worker_alerting(dir.path(), &brew, &[], true);
+    let first = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert_eq!(alerts(&first).len(), 1);
-    let second = run_worker_alerting(dir.path(), &brew, &[], true);
+    let second = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert_checks(&second, 1);
     assert!(alerts(&second).is_empty(), "{second:#?}");
 }
@@ -443,9 +456,9 @@ fn a_restart_posts_nothing_new() {
 fn a_package_no_longer_outdated_drops_out_of_the_state() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &PINNED);
-    run_worker_alerting(dir.path(), &brew, &[], true);
+    run_worker_alerting(dir.path(), &brew, &[], 0);
     let brew = stand_in(dir.path(), &EMPTY);
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert!(alerts(&heard).is_empty());
     let state = state(dir.path()).expect("a state file");
     assert!(!state.contains("\"node\""), "{state}");
@@ -455,7 +468,7 @@ fn a_package_no_longer_outdated_drops_out_of_the_state() {
 fn a_failed_check_drops_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &PINNED);
-    run_worker_alerting(dir.path(), &brew, &[], true);
+    run_worker_alerting(dir.path(), &brew, &[], 0);
     let before = state(dir.path()).expect("a state file");
     let failing = Stand {
         exit: 1,
@@ -463,7 +476,7 @@ fn a_failed_check_drops_nothing() {
         ..EMPTY
     };
     let brew = stand_in(dir.path(), &failing);
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert!(assert_checks(&heard, 1)[0].failure.is_some());
     assert_eq!(state(dir.path()), Some(before));
 }
@@ -473,7 +486,7 @@ fn notify_off_posts_and_records_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &PINNED);
     std::fs::write(dir.path().join("config.toml"), "notify = false\n").expect("write");
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert_checks(&heard, 1);
     assert!(alerts(&heard).is_empty());
     assert_eq!(state(dir.path()), None);
@@ -486,7 +499,7 @@ fn an_observer_that_cannot_post_records_nothing() {
     let heard = run_worker(dir.path(), &brew, &[]);
     assert!(alerts(&heard).is_empty());
     assert_eq!(state(dir.path()), None, "so a later app still reports them");
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
 }
 
@@ -496,7 +509,7 @@ fn a_corrupt_state_fails_the_check_and_posts_nothing_until_removed() {
     let brew = stand_in(dir.path(), &PINNED);
     let path = dir.path().join("state.json");
     std::fs::write(&path, "{").expect("write");
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     let failure = assert_checks(&heard, 1)[0]
         .failure
         .clone()
@@ -512,7 +525,48 @@ fn a_corrupt_state_fails_the_check_and_posts_nothing_until_removed() {
     assert_eq!(state(dir.path()).as_deref(), Some("{"), "left as it was");
 
     std::fs::remove_file(&path).expect("remove");
-    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert_eq!(assert_checks(&heard, 1)[0].failure, None);
     assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
+}
+
+#[test]
+fn alerts_allowed_as_a_check_ends_give_a_check_that_posts() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    // The observer can post from the second check on: macOS allowed
+    // notifications at after(0), the instant the start's check ended, too
+    // late for that check's alerts.
+    let inputs = [Input::AlertsAllowed(after(0))];
+    let heard = run_worker_alerting(dir.path(), &brew, &inputs, 1);
+    assert_checks(&heard, 2);
+    assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
+}
+
+#[test]
+fn alerts_allowed_before_a_check_ends_are_known_to_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    // The start's check runs and ends at after(0), on the input clock.
+    let inputs = [Input::AlertsAllowed(after(0) - Duration::from_secs(1))];
+    let heard = run_worker_alerting(dir.path(), &brew, &inputs, 0);
+    assert_checks(&heard, 1);
+    assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
+}
+
+#[test]
+fn the_same_list_leaves_the_state_file_alone() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    let inode = || {
+        std::fs::metadata(dir.path().join("state.json"))
+            .expect("a state file")
+            .ino()
+    };
+    run_worker_alerting(dir.path(), &brew, &[], 0);
+    let first = inode();
+    run_worker_alerting(dir.path(), &brew, &[], 0);
+    // Each save renames a new file over the old one, so a new inode.
+    assert_eq!(inode(), first);
 }

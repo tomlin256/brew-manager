@@ -34,9 +34,9 @@ pub const NO_BUNDLE: &str = "notifications are off: brew-manager is not running 
 /// What macOS last answered about the app's notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Answer {
+enum Answer {
     /// No answer yet.
-    None = 0,
+    Unknown = 0,
     Off = 1,
     On = 2,
 }
@@ -46,13 +46,13 @@ impl Answer {
         match value {
             1 => Self::Off,
             2 => Self::On,
-            _ => Self::None,
+            _ => Self::Unknown,
         }
     }
 }
 
 /// Records `granted` in `answer`, and returns the new answer if it changed.
-pub fn record(answer: &AtomicU8, granted: bool) -> Option<Answer> {
+fn record(answer: &AtomicU8, granted: bool) -> Option<Answer> {
     let new = if granted { Answer::On } else { Answer::Off };
     let old = Answer::from_u8(answer.swap(new as u8, Ordering::Relaxed));
     (old != new).then_some(new)
@@ -72,7 +72,7 @@ impl Notifier {
     pub fn new(on_allowed: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         NSBundle::mainBundle().bundleIdentifier()?;
         let notifier = Self {
-            answer: Arc::new(AtomicU8::new(Answer::None as u8)),
+            answer: Arc::new(AtomicU8::new(Answer::Unknown as u8)),
             on_allowed: Arc::new(on_allowed),
         };
         notifier.ask();
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn the_first_answer_is_a_change() {
         for granted in [true, false] {
-            let answer = AtomicU8::new(Answer::None as u8);
+            let answer = AtomicU8::new(Answer::Unknown as u8);
             let expected = if granted { Answer::On } else { Answer::Off };
             assert_eq!(record(&answer, granted), Some(expected));
         }
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_same_answer_again_is_not() {
-        let answer = AtomicU8::new(Answer::None as u8);
+        let answer = AtomicU8::new(Answer::Unknown as u8);
         record(&answer, false);
         assert_eq!(record(&answer, false), None);
         record(&answer, true);
@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_turned_answer_is_a_change() {
-        let answer = AtomicU8::new(Answer::None as u8);
+        let answer = AtomicU8::new(Answer::Unknown as u8);
         record(&answer, false);
         assert_eq!(record(&answer, true), Some(Answer::On));
         assert_eq!(record(&answer, false), Some(Answer::Off));

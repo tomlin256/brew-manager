@@ -51,7 +51,7 @@ Rust, as you prefer, calling AppKit directly through the `objc2` crates (decisio
 
 - `brew` is `brew_path` from the config, else the first of `/opt/homebrew/bin/brew` and `/usr/local/bin/brew` that exists. Neither is the error "brew not found at /opt/homebrew/bin/brew or /usr/local/bin/brew; set brew_path in <config file>".
 - Exit 0 with stdout that parses is a result. Anything else is a failure carrying the exit status and the last 5 lines of stderr, or the parse error.
-- brew runs in its own process group, its stdout and stderr each read on a thread of their own, so a full pipe never stalls it. The run ends when brew has exited and both pipes have closed. A check still running after 5 min gets SIGTERM to the whole group (brew is a shell script that runs Ruby, git and curl; SIGTERM lets git remove its lock files), then SIGKILL 10 s later, and fails "timed out after 5 min".
+- brew runs in its own process group, its stdout and stderr each read on a thread of their own, so a full pipe never stalls it. The run ends when brew has exited and both pipes have closed. A check still running after 5 min gets SIGTERM to the whole group (brew is a shell script that runs Ruby, git and curl; SIGTERM lets git remove its lock files), then SIGKILL 10 s later, and fails "timed out after 5 min". If the pipes are still open 10 s after SIGKILL (held by a process that left the group), the run stops waiting. brew stays unreaped until the run ends, so the group's id cannot be reused while a signal may still be sent.
 - A result is a list of packages: name, formula or cask, installed version (the last of `installed_versions`), current version, pinned. Unknown JSON fields are ignored; a missing one fails the check naming it.
 
 ### When it checks
@@ -124,7 +124,7 @@ No file, or a key left out, means the defaults: 6 h, brew found as above, notifi
 | `src/worker.rs` | the thread: a channel in (tick, Check Now, Homebrew changed), checks run, `Status` out |
 | `src/watch.rs` | FSEvents through `notify`, the path filter, events into the worker's channel |
 | `src/alerts.rs` | which packages are new to report; `state.json` |
-| `src/sys.rs` | a safe wrapper over `libc::killpg`, the one `unsafe` call outside `src/app/` |
+| `src/sys.rs` | safe wrappers over `libc::killpg` and `libc::waitid` (with `WNOWAIT`: wait for brew's exit without reaping it), the only `unsafe` calls outside `src/app/` |
 | `src/app/` | the only code that touches AppKit: accessory activation policy, the status item, `NSMenu` from menu entries, the menu's target class, main-thread dispatch, notifications. It and `src/sys.rs` are the only code allowed `unsafe`, each block with a `// SAFETY:` comment |
 | `src/main.rs` | no arguments: the app. `--check-once`: one check printed as the menu's text and exit 0, or the failure and exit 1. `--config PATH`, `--brew PATH`, `--help`, `--version` |
 | `xtask/` | `cargo xtask bundle`, `install`, `uninstall` |
@@ -277,3 +277,4 @@ Filled in as the steps land.
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
 | 1 | `feat(#1): workspace, toolchain, gate and CI` | `xtask` and its alias move to step 6: in step 1 it would have had no task. The gate formats with `cargo fmt --all --check`, which also covers `xtask` once it joins the workspace. CI caches the Cargo registry and `target/` with `actions/cache@v6`; `actions/checkout@v7`; both run on Node 24. `rustup toolchain install` updated rustup itself from 1.29.0 to 1.29.3 on the Mac |
+| 2 | `feat(#1): find, run and parse brew` | `sys.rs` also wraps `waitid` with `WNOWAIT`: brew is left unreaped until its pipes close, so no signal can reach a reused process group id. After SIGKILL the run waits 10 s more for the pipes, then stops waiting ("timed out", no exit status). `Timeouts` has three stages (`run`, `after_term`, `after_kill`) so tests drive each with zero durations against a stand-in that never exits on its own. stdout is capped at 64 MiB and the last 64 KiB of stderr kept. An empty `installed_versions` fails naming the package. The stand-in also logs its runs (`FAKE_BREW_LOG`), can start its child outside brew's group (`FAKE_BREW_ESCAPE`), and in block mode writes any early failure to the FIFO, so a test reading it never hangs |

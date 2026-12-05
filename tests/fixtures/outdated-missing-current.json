@@ -1,0 +1,13 @@
+{
+  "formulae": [
+    {
+      "name": "wget",
+      "installed_versions": [
+        "1.24.5"
+      ],
+      "pinned": false,
+      "pinned_version": null
+    }
+  ],
+  "casks": []
+}

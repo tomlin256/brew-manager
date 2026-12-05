@@ -1,0 +1,14 @@
+{
+  "formulae": [],
+  "casks": [
+    {
+      "name": "docker-desktop",
+      "installed_versions": [
+        "4.83.0,234302"
+      ],
+      "current_version": "4.101.0,247714",
+      "pinned": false,
+      "pinned_version": null
+    }
+  ]
+}

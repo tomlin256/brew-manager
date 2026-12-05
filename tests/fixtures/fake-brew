@@ -1,0 +1,61 @@
+#!/bin/sh
+# =============================================================================
+# brew-manager — macOS menu bar status for outdated Homebrew packages
+#
+# Copyright (c) 2026 Rob Tomlin
+#
+# Licensed under the MIT License. See LICENSE file in the project root for
+# full license information.
+# =============================================================================
+#
+# A stand-in for Homebrew's brew in brew-manager's tests. It changes nothing.
+# It accepts only `outdated --json=v2` (else it exits 64), and then:
+#
+#   FAKE_BREW_LOG          appends its arguments, one line per run, to this file
+#   FAKE_BREW_JSON         prints this file on stdout
+#   FAKE_BREW_STDERR       writes this text, and a newline, on stderr
+#   FAKE_BREW_EXIT         exits with this status (default 0)
+#   FAKE_BREW_BLOCK        names a FIFO: starts a child that holds stdout and
+#                          stderr, writes "<its own pid> <the child's pid>" to
+#                          the FIFO, and waits until signalled. Whatever goes
+#                          wrong first is written to the FIFO instead, so a
+#                          test reading it never waits for nothing
+#   FAKE_BREW_IGNORE_TERM  with FAKE_BREW_BLOCK, ignores SIGTERM, and so does
+#                          the child
+#   FAKE_BREW_ESCAPE       with FAKE_BREW_BLOCK, starts the child in a process
+#                          group of its own, out of reach of signals to brew's
+
+if [ "$*" != "outdated --json=v2" ]; then
+  echo "fake-brew: unexpected arguments: $*" >&2
+  if [ -n "$FAKE_BREW_BLOCK" ]; then
+    echo "unexpected arguments: $*" > "$FAKE_BREW_BLOCK"
+  fi
+  exit 64
+fi
+
+if [ -n "$FAKE_BREW_LOG" ]; then
+  echo "$*" >> "$FAKE_BREW_LOG"
+fi
+
+if [ -n "$FAKE_BREW_BLOCK" ]; then
+  if [ -n "$FAKE_BREW_IGNORE_TERM" ]; then
+    trap '' TERM
+  fi
+  if [ -n "$FAKE_BREW_ESCAPE" ]; then
+    set -m
+  fi
+  sleep 86400 &
+  child=$!
+  set +m
+  echo "$$ $child" > "$FAKE_BREW_BLOCK"
+  wait
+  exit 0
+fi
+
+if [ -n "$FAKE_BREW_JSON" ]; then
+  cat "$FAKE_BREW_JSON"
+fi
+if [ -n "$FAKE_BREW_STDERR" ]; then
+  printf '%s\n' "$FAKE_BREW_STDERR" >&2
+fi
+exit "${FAKE_BREW_EXIT:-0}"

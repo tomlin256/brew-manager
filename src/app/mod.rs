@@ -21,7 +21,8 @@ pub mod time;
 
 use crate::menu_model;
 use crate::status::Status;
-use crate::worker::{Observer, Settings, Worker};
+use crate::watch::Follower;
+use crate::worker::{self, Observer, Outcome, Settings, Worker};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -59,10 +60,14 @@ impl Ui {
     }
 }
 
-/// Hands each status to the main queue to be drawn.
-struct MainQueue;
+/// What the app does with the worker's news, on the worker thread: it hands
+/// each status to the main queue to be drawn, and after each check watches
+/// Homebrew at the brew the check ran.
+struct AppObserver {
+    follower: Follower,
+}
 
-impl Observer for MainQueue {
+impl Observer for AppObserver {
     fn status(&mut self, status: &Status) {
         let status = status.clone();
         DispatchQueue::main().exec_async(move || {
@@ -73,6 +78,12 @@ impl Observer for MainQueue {
                 }
             });
         });
+    }
+
+    fn checked(&mut self, outcome: &Outcome) {
+        if let Some(line) = self.follower.checked(outcome) {
+            eprintln!("{} {line}", worker::utc(SystemTime::now()));
+        }
     }
 }
 
@@ -87,7 +98,10 @@ pub fn run(settings: Settings) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     let (inputs, receiver) = mpsc::channel();
-    let worker = Worker::spawn(settings, receiver, MainQueue);
+    let observer = AppObserver {
+        follower: Follower::new(inputs.clone()),
+    };
+    let worker = Worker::spawn(settings, receiver, observer);
     let target = menu::Target::new(mtm, inputs, worker.canceller());
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {

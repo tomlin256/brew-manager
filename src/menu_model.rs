@@ -204,19 +204,24 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat) -> Vec<E
 }
 
 /// A package's row: "wget 1.24.5 → 1.25.0", "(pinned)" after a pinned one,
-/// a cask's versions cut at their first comma.
+/// each version as [`version_shown`] gives it.
 fn row(package: &Package) -> String {
-    let version = |version: &str| match package.kind {
-        Kind::Cask => version.split(',').next().unwrap_or(version).to_owned(),
-        Kind::Formula => version.to_owned(),
-    };
     let pinned = if package.pinned { " (pinned)" } else { "" };
     format!(
         "{} {} → {}{pinned}",
         package.name,
-        version(&package.installed_version),
-        version(&package.current_version)
+        version_shown(package.kind, &package.installed_version),
+        version_shown(package.kind, &package.current_version)
     )
+}
+
+/// A version as the menu and the upgrade window show it: a cask's cut at
+/// its first comma.
+pub fn version_shown(kind: Kind, version: &str) -> &str {
+    match kind {
+        Kind::Cask => version.split(',').next().unwrap_or(version),
+        Kind::Formula => version,
+    }
 }
 
 /// `text` as lines of at most `width` characters. Text that fits stays as it

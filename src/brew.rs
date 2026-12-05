@@ -49,6 +49,16 @@ pub enum Kind {
     Cask,
 }
 
+impl Kind {
+    /// `--formula` or `--cask`: the option that names the kind to brew.
+    pub fn option(self) -> &'static str {
+        match self {
+            Self::Formula => "--formula",
+            Self::Cask => "--cask",
+        }
+    }
+}
+
 /// One outdated package, as `brew outdated --json=v2` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -699,6 +709,12 @@ fn last_lines(bytes: &[u8], count: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kind_has_the_option_that_names_it_to_brew() {
+        assert_eq!(Kind::Formula.option(), "--formula");
+        assert_eq!(Kind::Cask.option(), "--cask");
+    }
 
     fn fixture(name: &str) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

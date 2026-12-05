@@ -7,18 +7,18 @@
 // full license information.
 // =============================================================================
 
-//! Homebrew's `brew`: finding it, running `brew outdated --json=v2` in a
-//! process group of its own, and parsing what it prints.
+//! Homebrew's `brew`: finding it, running it in a session of its own, and
+//! parsing what `brew outdated --json=v2` prints.
 
 use crate::sys::{self, Signal};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,14 +27,19 @@ use std::time::{Duration, Instant};
 /// silicon prefix, then the Intel one.
 pub const BREW_PATHS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 
-/// How many of the last lines of brew's stderr a failure carries.
+/// How many of the last lines of brew's stderr a failure carries; for a run
+/// whose output comes as lines, the last lines of that output.
 pub const STDERR_LINES: usize = 5;
 
-/// The most of brew's stdout that is read; a check that prints more fails.
+/// The most of brew's stdout that is read; a run that prints more fails.
 const STDOUT_LIMIT: u64 = 64 << 20;
 
 /// How much of the end of brew's stderr is kept, for its last lines.
 const STDERR_KEPT: usize = 64 << 10;
+
+/// The longest line, in bytes, of a run whose output comes as lines: a
+/// longer one is cut into lines of this length.
+pub const LINE_LIMIT: usize = 64 << 10;
 
 /// Whether a package is a formula or a cask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -102,9 +107,19 @@ pub fn parse(json: &str) -> Result<Vec<Package>, String> {
     formulae.chain(casks).collect()
 }
 
-/// Why a check failed.
+/// What a run of `brew` printed on stdout, as text.
+pub fn utf8(stdout: Vec<u8>) -> Result<String, RunError> {
+    String::from_utf8(stdout).map_err(|error| RunError::Output(format!("not UTF-8: {error}")))
+}
+
+/// The packages in what `brew outdated --json=v2` printed on stdout.
+pub fn packages(stdout: Vec<u8>) -> Result<Vec<Package>, RunError> {
+    parse(&utf8(stdout)?).map_err(RunError::Output)
+}
+
+/// Why a run of `brew` failed.
 #[derive(Debug)]
-pub enum CheckError {
+pub enum RunError {
     /// No `brew` was configured and none exists at the paths tried.
     NotFound {
         tried: Vec<PathBuf>,
@@ -117,7 +132,7 @@ pub enum CheckError {
         status: ExitStatus,
         stderr: Vec<String>,
     },
-    /// `brew` succeeded, but what it printed is not the expected JSON.
+    /// `brew` succeeded, but what it printed is not what was expected.
     Output(String),
     /// `brew` ran past the time limit `limit` and its process group was
     /// signalled. `status` is how brew ended, or `None` when its pipes stayed
@@ -132,7 +147,7 @@ pub enum CheckError {
     Io(io::Error),
 }
 
-impl fmt::Display for CheckError {
+impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound { tried, config } => {
@@ -159,7 +174,7 @@ impl fmt::Display for CheckError {
     }
 }
 
-impl std::error::Error for CheckError {}
+impl std::error::Error for RunError {}
 
 /// "a", "a or b", "a, b or c".
 fn or_list(items: &[String]) -> String {
@@ -196,7 +211,7 @@ pub fn find(
     configured: Option<&Path>,
     candidates: &[PathBuf],
     config_file: &Path,
-) -> Result<PathBuf, CheckError> {
+) -> Result<PathBuf, RunError> {
     if let Some(path) = configured {
         return Ok(path.to_path_buf());
     }
@@ -204,7 +219,7 @@ pub fn find(
         .iter()
         .find(|path| path.is_file())
         .cloned()
-        .ok_or_else(|| CheckError::NotFound {
+        .ok_or_else(|| RunError::NotFound {
             tried: candidates.to_vec(),
             config: config_file.to_path_buf(),
         })
@@ -264,6 +279,13 @@ struct GroupState {
 pub struct Group(Arc<Mutex<GroupState>>);
 
 impl Group {
+    /// Sends SIGINT to the group, as Control-C does in a terminal, cancelling
+    /// the run: brew stops as it does there. Does nothing once the run has
+    /// finished.
+    pub fn interrupt(&self) {
+        self.signal(Signal::Int, Reason::Cancelled);
+    }
+
     /// Sends SIGTERM to the group, cancelling the run. Does nothing once the
     /// run has finished.
     pub fn terminate(&self) {
@@ -310,15 +332,26 @@ impl Group {
 enum Event {
     Stdout(io::Result<Vec<u8>>),
     Stderr(io::Result<Vec<String>>),
+    /// A line of output, from a run started with [`Run::start_lines`].
+    Line(String),
     /// brew has exited, or waiting for it failed; it is not reaped yet.
     Exited(io::Result<()>),
     Reaped(io::Result<ExitStatus>),
 }
 
-/// A running `brew`, in a process group of its own. Its stdout and stderr
-/// are each read on a thread of their own, so a full pipe never stalls it.
+/// A brew just started, before the threads that watch it.
+struct Started {
+    child: Child,
+    events: Sender<Event>,
+    /// Hears when the run lets go of brew, so the waiter thread may reap it.
+    reap: mpsc::Receiver<()>,
+}
+
+/// A running `brew`, in a session of its own (see [`sys::new_session`]),
+/// with stdin empty. Its output is read on threads of its own, so a full
+/// pipe never stalls it.
 ///
-/// Dropping a `Run` before [`Run::wait`] returns kills its process group.
+/// Dropping a `Run` before it has been waited for kills its process group.
 pub struct Run {
     group: Group,
     events: mpsc::Receiver<Event>,
@@ -327,17 +360,61 @@ pub struct Run {
 }
 
 impl Run {
-    /// Starts `command` with stdin empty, stdout and stderr piped, as the
-    /// leader of a new process group.
-    pub fn start(mut command: Command) -> Result<Self, CheckError> {
+    /// Starts `command` with stdout and stderr piped apart, for
+    /// [`Run::wait`].
+    pub fn start(mut command: Command) -> Result<Self, RunError> {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (run, mut started) = Self::spawn(command)?;
+        let stdout = started.child.stdout.take().expect("stdout is piped");
+        let tx = started.events.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Stdout(read_limited(stdout, STDOUT_LIMIT)));
+        });
+        let stderr = started.child.stderr.take().expect("stderr is piped");
+        let tx = started.events.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Stderr(read_tail(stderr)));
+        });
+        run.await_exit(started);
+        Ok(run)
+    }
+
+    /// Starts `command` with stdout and stderr through one pipe, so its
+    /// output keeps the order brew wrote it in, for [`Run::wait_lines`].
+    pub fn start_lines(mut command: Command) -> Result<Self, RunError> {
+        let start_error = |error| RunError::Start {
+            brew: PathBuf::from(command.get_program()),
+            error,
+        };
+        let (output, writer) = io::pipe().map_err(start_error)?;
+        let writer_for_stderr = writer.try_clone().map_err(start_error)?;
+        command.stdout(writer).stderr(writer_for_stderr);
+        // `spawn` drops the command, and with it this process's copies of
+        // the pipe's write end, so the reader sees the end of the output
+        // once brew and everything it started have closed theirs.
+        let (run, started) = Self::spawn(command)?;
+        let tx = started.events.clone();
+        thread::spawn(move || {
+            let tail = read_lines(output, |line| {
+                let _ = tx.send(Event::Line(line));
+            });
+            let _ = tx.send(Event::Stdout(Ok(Vec::new())));
+            let _ = tx.send(Event::Stderr(tail));
+        });
+        run.await_exit(started);
+        Ok(run)
+    }
+
+    /// Starts `command`, whose stdout and stderr are set, with stdin empty
+    /// and in a session of its own, then drops the command.
+    fn spawn(mut command: Command) -> Result<(Self, Started), RunError> {
         let brew = PathBuf::from(command.get_program());
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
+        command.stdin(Stdio::null());
+        sys::new_session(&mut command);
+        let child = command
             .spawn()
-            .map_err(|error| CheckError::Start { brew, error })?;
+            .map_err(|error| RunError::Start { brew, error })?;
+        drop(command);
         let group = Group(Arc::new(Mutex::new(GroupState {
             pgid: child.id(),
             reaped: false,
@@ -345,40 +422,45 @@ impl Run {
         })));
         let (events_tx, events) = mpsc::channel();
         let (reap, reap_rx) = mpsc::channel::<()>();
-
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let tx = events_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(Event::Stdout(read_limited(stdout, STDOUT_LIMIT)));
-        });
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let tx = events_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(Event::Stderr(read_tail(stderr)));
-        });
-        let waiter_group = group.clone();
-        thread::spawn(move || {
-            let exited = sys::wait_exit_unreaped(child.id());
-            let known = exited.is_ok();
-            let _ = events_tx.send(Event::Exited(exited));
-            let status = if known {
-                // Until the run lets go, the unreaped brew keeps the group's
-                // id from being reused, so signals stay safe.
-                let _ = reap_rx.recv();
-                waiter_group.reap(|| child.wait())
-            } else {
-                // Nothing is known about brew: stop signalling, then reap
-                // without holding the group's lock.
-                waiter_group.stop_signalling();
-                child.wait()
-            };
-            let _ = events_tx.send(Event::Reaped(status));
-        });
-        Ok(Self {
+        let run = Self {
             group,
             events,
             reap: Some(reap),
-        })
+        };
+        let started = Started {
+            child,
+            events: events_tx,
+            reap: reap_rx,
+        };
+        Ok((run, started))
+    }
+
+    /// Starts the thread that waits for brew to exit, reports it, and reaps
+    /// brew once the run lets go.
+    fn await_exit(&self, started: Started) {
+        let Started {
+            mut child,
+            events,
+            reap,
+        } = started;
+        let group = self.group.clone();
+        thread::spawn(move || {
+            let exited = sys::wait_exit_unreaped(child.id());
+            let known = exited.is_ok();
+            let _ = events.send(Event::Exited(exited));
+            let status = if known {
+                // Until the run lets go, the unreaped brew keeps the group's
+                // id from being reused, so signals stay safe.
+                let _ = reap.recv();
+                group.reap(|| child.wait())
+            } else {
+                // Nothing is known about brew: stop signalling, then reap
+                // without holding the group's lock.
+                group.stop_signalling();
+                child.wait()
+            };
+            let _ = events.send(Event::Reaped(status));
+        });
     }
 
     /// A handle that can cancel this run.
@@ -386,12 +468,34 @@ impl Run {
         self.group.clone()
     }
 
-    /// Waits until brew has exited and its stdout and stderr have closed, then
-    /// parses its stdout. Past `timeouts.run` the process group gets SIGTERM,
-    /// then SIGKILL after `timeouts.after_term`; if the pipes are still open
-    /// `timeouts.after_kill` after that, the run stops waiting and the
-    /// threads reading them are left to end when the pipes close.
-    pub fn wait(mut self, timeouts: Timeouts) -> Result<Vec<Package>, CheckError> {
+    /// Waits for a run started with [`Run::start`] until brew has exited and
+    /// its stdout and stderr have closed, and returns its stdout. Past
+    /// `timeouts.run` the process group gets SIGTERM, then SIGKILL after
+    /// `timeouts.after_term`; if the pipes are still open `timeouts.after_kill`
+    /// after that, the run stops waiting and the threads reading them are
+    /// left to end when the pipes close.
+    pub fn wait(self, timeouts: Timeouts) -> Result<Vec<u8>, RunError> {
+        self.finish(timeouts, &mut |_| {})
+    }
+
+    /// Waits for a run started with [`Run::start_lines`] as [`Run::wait`]
+    /// does, handing `line` each line of brew's output as it comes: a line
+    /// ends at `\n`, `\r` or `\r\n`, text that is not UTF-8 is replaced, and
+    /// a line longer than [`LINE_LIMIT`] bytes is cut there. A failure
+    /// carries the output's last non-blank lines.
+    pub fn wait_lines(
+        self,
+        timeouts: Timeouts,
+        mut line: impl FnMut(&str),
+    ) -> Result<(), RunError> {
+        self.finish(timeouts, &mut line).map(|_| ())
+    }
+
+    fn finish(
+        mut self,
+        timeouts: Timeouts,
+        line: &mut dyn FnMut(&str),
+    ) -> Result<Vec<u8>, RunError> {
         let mut stdout = None;
         let mut stderr = None;
         let mut exited = None;
@@ -415,6 +519,7 @@ impl Run {
             match event {
                 Ok(Event::Stdout(result)) => stdout = Some(result),
                 Ok(Event::Stderr(result)) => stderr = Some(result),
+                Ok(Event::Line(text)) => line(&text),
                 Ok(Event::Exited(result)) => exited = Some(result),
                 Ok(Event::Reaped(status)) => reaped = Some(status),
                 Err(RecvTimeoutError::Timeout) => match escalation.next() {
@@ -424,7 +529,7 @@ impl Run {
                     }
                     None => {
                         self.reap.take();
-                        return Err(CheckError::TimedOut {
+                        return Err(RunError::TimedOut {
                             limit: timeouts.run,
                             status: None,
                         });
@@ -432,7 +537,7 @@ impl Run {
                 },
                 Err(RecvTimeoutError::Disconnected) => {
                     self.reap.take();
-                    return Err(CheckError::Io(io::Error::other(
+                    return Err(RunError::Io(io::Error::other(
                         "a thread watching brew ended without reporting",
                     )));
                 }
@@ -448,32 +553,29 @@ impl Run {
                 )),
             },
         };
-        let status = status.map_err(CheckError::Io)?;
+        let status = status.map_err(RunError::Io)?;
         if let Some(Err(error)) = exited {
-            return Err(CheckError::Io(error));
+            return Err(RunError::Io(error));
         }
         match self.group.signalled() {
             Some(Reason::TimedOut) => {
-                return Err(CheckError::TimedOut {
+                return Err(RunError::TimedOut {
                     limit: timeouts.run,
                     status: Some(status),
                 });
             }
-            Some(Reason::Cancelled) => return Err(CheckError::Cancelled(status)),
+            Some(Reason::Cancelled) => return Err(RunError::Cancelled(status)),
             None => {}
         }
         let stderr = stderr
             .unwrap_or_else(|| Ok(Vec::new()))
-            .map_err(CheckError::Io)?;
+            .map_err(RunError::Io)?;
         if !status.success() {
-            return Err(CheckError::Exit { status, stderr });
+            return Err(RunError::Exit { status, stderr });
         }
-        let stdout = stdout
+        stdout
             .unwrap_or_else(|| Ok(Vec::new()))
-            .map_err(CheckError::Io)?;
-        let text = String::from_utf8(stdout)
-            .map_err(|error| CheckError::Output(format!("not UTF-8: {error}")))?;
-        parse(&text).map_err(CheckError::Output)
+            .map_err(RunError::Io)
     }
 }
 
@@ -518,6 +620,58 @@ fn read_tail(mut pipe: impl Read) -> io::Result<Vec<String>> {
         }
     }
     Ok(last_lines(kept.make_contiguous(), STDERR_LINES))
+}
+
+/// Reads `pipe` to its end, handing `line` each line as it comes: a line ends
+/// at `\n`, `\r` or `\r\n`, its text is UTF-8 with anything else replaced, and
+/// a line longer than [`LINE_LIMIT`] bytes is cut there. Returns the last
+/// [`STDERR_LINES`] non-blank lines, trailing spaces removed.
+fn read_lines(mut pipe: impl Read, mut line: impl FnMut(String)) -> io::Result<Vec<String>> {
+    let mut tail = VecDeque::with_capacity(STDERR_LINES + 1);
+    let mut current = Vec::new();
+    let mut after_cr = false;
+    let mut emit = |bytes: &mut Vec<u8>| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        bytes.clear();
+        let kept = text.trim_end();
+        if !kept.is_empty() {
+            tail.push_back(kept.to_owned());
+            if tail.len() > STDERR_LINES {
+                tail.pop_front();
+            }
+        }
+        line(text);
+    };
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        for &byte in &buffer[..count] {
+            match byte {
+                // The second half of `\r\n`: its line has gone already.
+                b'\n' if after_cr => after_cr = false,
+                b'\n' | b'\r' => {
+                    after_cr = byte == b'\r';
+                    emit(&mut current);
+                }
+                _ => {
+                    after_cr = false;
+                    if current.len() == LINE_LIMIT {
+                        emit(&mut current);
+                    }
+                    current.push(byte);
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        emit(&mut current);
+    }
+    Ok(tail.into())
 }
 
 /// The last `count` non-blank lines of `bytes`, trailing spaces removed.
@@ -738,7 +892,7 @@ mod tests {
 
     #[test]
     fn errors_read_as_sentences() {
-        let exit = CheckError::Exit {
+        let exit = RunError::Exit {
             status: ExitStatus::from_raw(1 << 8),
             stderr: vec!["Error: one".to_owned(), "Error: two".to_owned()],
         };
@@ -746,9 +900,9 @@ mod tests {
             exit.to_string(),
             "brew exited with status 1\nError: one\nError: two"
         );
-        let killed = CheckError::Cancelled(ExitStatus::from_raw(libc::SIGKILL));
+        let killed = RunError::Cancelled(ExitStatus::from_raw(libc::SIGKILL));
         assert_eq!(killed.to_string(), "cancelled; brew was ended by signal 9");
-        let timed_out = |limit| CheckError::TimedOut {
+        let timed_out = |limit| RunError::TimedOut {
             limit,
             status: None,
         };
@@ -761,7 +915,7 @@ mod tests {
             "timed out after 90 s"
         );
         assert_eq!(
-            CheckError::Output("expected value at line 1 column 1".to_owned()).to_string(),
+            RunError::Output("expected value at line 1 column 1".to_owned()).to_string(),
             "brew printed output that does not parse: expected value at line 1 column 1"
         );
     }
@@ -802,5 +956,113 @@ mod tests {
         let error = read_limited(&mut source, 5).expect_err("too long");
         assert_eq!(error.to_string(), "stdout is longer than 5 bytes");
         assert!(source.is_empty(), "the rest is drained");
+    }
+
+    /// The lines `read_lines` hands over for `bytes`, read in chunks of
+    /// `chunk` bytes, and the tail it returns.
+    fn lines_of(bytes: &[u8], chunk: usize) -> (Vec<String>, Vec<String>) {
+        /// Gives at most `chunk` bytes a read, as a pipe can.
+        struct Chunked<'a>(&'a [u8], usize);
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = self.0.len().min(self.1).min(buffer.len());
+                buffer[..count].copy_from_slice(&self.0[..count]);
+                self.0 = &self.0[count..];
+                Ok(count)
+            }
+        }
+        let mut lines = Vec::new();
+        let tail = read_lines(Chunked(bytes, chunk), |line| lines.push(line)).expect("reads");
+        (lines, tail)
+    }
+
+    #[test]
+    fn lines_end_at_newline_carriage_return_or_both() {
+        for chunk in [1, 2, 8192] {
+            let (lines, _) = lines_of(b"one\ntwo\rthree\r\nfour\n\nfive", chunk);
+            assert_eq!(
+                lines,
+                ["one", "two", "three", "four", "", "five"],
+                "read {chunk} bytes at a time"
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_replaced() {
+        let (lines, _) = lines_of(b"caf\xc3\xa9 \xff!\n", 1);
+        assert_eq!(lines, ["café \u{fffd}!"]);
+    }
+
+    #[test]
+    fn a_line_past_the_limit_is_cut() {
+        for (length, cut) in [
+            (LINE_LIMIT - 1, vec![LINE_LIMIT - 1]),
+            (LINE_LIMIT, vec![LINE_LIMIT]),
+            (LINE_LIMIT + 3, vec![LINE_LIMIT, 3]),
+        ] {
+            let mut bytes = vec![b'x'; length];
+            bytes.push(b'\n');
+            let (lines, _) = lines_of(&bytes, 8192);
+            let lengths: Vec<usize> = lines.iter().map(String::len).collect();
+            assert_eq!(lengths, cut, "a line of {length} bytes");
+        }
+    }
+
+    #[test]
+    fn the_tail_is_the_last_5_non_blank_lines() {
+        let (_, tail) = lines_of(b"1\n2\n3  \n\n4\n5\n6\n  \n7", 8192);
+        assert_eq!(tail, ["3", "4", "5", "6", "7"]);
+        let (lines, tail) = lines_of(b"", 8192);
+        assert!(lines.is_empty() && tail.is_empty());
+    }
+
+    #[test]
+    fn stdout_that_is_not_utf8_is_an_output_error() {
+        let error = utf8(vec![b'{', 0xff]).expect_err("not UTF-8");
+        assert!(
+            error
+                .to_string()
+                .starts_with("brew printed output that does not parse: not UTF-8: "),
+            "{error}"
+        );
+        assert_eq!(utf8(b"{}".to_vec()).expect("UTF-8"), "{}");
+    }
+
+    #[test]
+    fn packages_parse_outdated_stdout() {
+        let stdout = fixture("outdated-pinned.json").into_bytes();
+        let names: Vec<_> = packages(stdout)
+            .expect("parses")
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["node", "wget"]);
+        let error = packages(br#"{"formulae": []}"#.to_vec()).expect_err("no casks");
+        assert!(
+            error
+                .to_string()
+                .starts_with("brew printed output that does not parse: missing field `casks`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn brew_leads_a_session_of_its_own() {
+        for start in [Run::start, Run::start_lines] {
+            let mut command = Command::new("/bin/sleep");
+            command.arg("86400");
+            let run = start(command).expect("sleep starts");
+            let pid = run.group().lock().pgid;
+            let session = sys::session_of(pid);
+            // By pid, so sleep ends even if it leads no group.
+            let killed = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            let result = run.wait(Timeouts::DEFAULT);
+            assert!(killed.expect("kill runs").success());
+            assert!(result.is_err(), "sleep was killed");
+            assert_eq!(session.expect("getsid succeeds"), pid);
+        }
     }
 }

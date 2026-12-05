@@ -2,7 +2,7 @@
 
 Closes [#4](https://github.com/tomlin256/brew-manager/issues/4).
 
-Status: proposed 2026-12-05. Waiting for your approval and the decisions at the end; nothing is built yet.
+Status: approved 2026-12-05, with each decision as recommended. The steps land under Outcome.
 
 ## Goal
 
@@ -270,3 +270,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `feat(#4): brew in a session of its own, merged lines, SIGINT` | `CheckError` is renamed `RunError`: it is any run's error now. `Run::start_lines(command)` starts brew and `Run::wait_lines(timeouts, line)` hands the caller each line, in place of a sink passed to `start_lines`. `Run::wait` returns stdout's bytes and `brew::packages` parses them, so `worker::check` and the test helpers in `tests/brew_run.rs` and `tests/real_brew.rs` call it: the existing tests' assertions are unchanged, their helpers are not. Lines end at `\n`, `\r` or `\r\n`; invalid UTF-8 becomes U+FFFD; a line is cut at 64 KiB (`LINE_LIMIT`) and the rest follows as the next, so a line of exactly 64 KiB stays one; a failed run of lines carries the last 5 non-blank lines of the merged output. The stand-in also takes `FAKE_BREW_LINES` and `FAKE_BREW_TTY`, and in block mode on SIGINT prints `Interrupted`, ends its child (a child started with `&` ignores SIGINT) and exits 130. `brew_runs_with_no_controlling_terminal` bites only when the tests run in a terminal (this shell and CI have none), so `brew::tests::brew_leads_a_session_of_its_own` pins brew's session for `start` and `start_lines` through a test-only `sys::session_of` (`getsid`). Unit tests in `brew.rs` read lines in chunks of 1, 2 and 8192 bytes. Mutants, each test run alone under a 60 s watchdog, control green: `setsid` skipped fails both session tests; a process group without a session fails `brew_leads_a_session_of_its_own` and, under a pty, `brew_runs_with_no_controlling_terminal`, and leaves the interrupt test green; SIGINT sent as SIGTERM fails the sys SIGINT test and the interrupt test; `\r\n` read as two ends, and `\r` not an end, fail the line tests; no line limit, and a cut after the byte that reaches the limit (a blank line after a line of exactly 64 KiB), fail its test; stderr not merged fails the order test. The first harness run hung: under the `setsid` mutant the sys session test panicked before ending its sleeper, which held the harness's pipe; that test now ends its sleeper by pid, with its output to `/dev/null`, and the brew-level session test ends `sleep` by pid too |

@@ -1,0 +1,22 @@
+[package]
+name = "brew-manager"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "macOS menu bar status for outdated Homebrew packages"
+license = "MIT"
+repository = "https://github.com/tomlin256/brew-manager"
+publish = false
+
+[workspace]
+
+# `unsafe` is allowed only where a module opts in with `#![allow(unsafe_code)]`:
+# `src/app/` (AppKit) and `src/sys.rs` (libc). Each block carries `// SAFETY:`.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[lints]
+workspace = true

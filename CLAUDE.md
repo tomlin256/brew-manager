@@ -26,3 +26,13 @@ Every `.rs` file starts with this banner, before any attribute or `use`:
 ```
 
 Unit tests live in the file they test (`#[cfg(test)] mod tests`). Tests that run the binary or another real process live in `tests/`.
+
+## Gate
+
+Every commit passes it, on the Mac and in CI (`.github/workflows/ci.yml`, on `macos-latest`):
+
+```sh
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+`rust-toolchain.toml` pins the toolchain and the committed `Cargo.lock` pins the crates. A crate is added to a `Cargo.toml` only with Rob's go-ahead.

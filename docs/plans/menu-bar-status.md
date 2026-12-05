@@ -2,7 +2,7 @@
 
 Closes [#1](https://github.com/tomlin256/brew-manager/issues/1).
 
-Status: awaiting approval.
+Status: approved 2026-12-05; in progress. Deviations are listed under Outcome.
 
 ## Goal
 
@@ -144,11 +144,11 @@ Crates, pinned by the committed `Cargo.lock`: `objc2`, `objc2-foundation`, `objc
 
 ## Steps
 
-Each step ends with a checkpoint commit by explicit paths (`feat(#1): …`) once the gate is green, then a push (never force). The gate: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. No test runs a `brew` command that changes the install; the one test that runs the real `brew` sets `HOMEBREW_NO_AUTO_UPDATE=1`.
+Each step ends with a checkpoint commit by explicit paths (`feat(#1): …`) once the gate is green, then a push (never force). The gate: `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. No test runs a `brew` command that changes the install; the one test that runs the real `brew` sets `HOMEBREW_NO_AUTO_UPDATE=1`.
 
 ### Step 1: workspace, toolchain, gate, CI
 
-Work: a Cargo workspace with the `brew-manager` package (lib and bin) and `xtask`; `.cargo/config.toml` aliases `xtask`; `rust-toolchain.toml` pins 1.96.0 with clippy and rustfmt; edition 2024; workspace lints deny `unsafe_code` (allowed in `src/app/` and `src/sys.rs` only) and clippy's `undocumented_unsafe_blocks`; banners; `main.rs` with `--help` and `--version`; `.github/workflows/ci.yml` runs the gate on `macos-latest` (decision 7), each `uses:` pinned to a tag whose `action.yml` runs on a supported Node; CLAUDE.md gains the gate, and that a crate is added only with your go-ahead.
+Work: a Cargo workspace with the `brew-manager` package (lib and bin); `xtask` and its `.cargo/config.toml` alias come with their first task in step 6; `rust-toolchain.toml` pins 1.96.0 with clippy and rustfmt; edition 2024; workspace lints deny `unsafe_code` (allowed in `src/app/` and `src/sys.rs` only) and clippy's `undocumented_unsafe_blocks`; banners; `main.rs` with `--help` and `--version`; `.github/workflows/ci.yml` runs the gate on `macos-latest` (decision 7), each `uses:` pinned to a tag whose `action.yml` runs on a supported Node; CLAUDE.md gains the gate, and that a crate is added only with your go-ahead.
 
 Tests (`tests/cli.rs`): `--version` prints the `Cargo.toml` version; `--help` lists every flag; an unknown flag exits 2 naming it.
 
@@ -269,3 +269,11 @@ Not in this plan: upgrading from the menu, a settings window, an in-app "Launch 
 6. Notifications (step 7) for newly outdated packages. Alternative: drop step 7; the `!` is the only alert.
 7. CI on GitHub's `macos-latest`, running the full gate on each push (the AppKit test needs macOS); macOS minutes cost more than Linux minutes on a private repo. Alternatives: Linux CI for the pure modules only, or no CI and the Mac's gate alone.
 8. Names: "Brew Manager", bundle id `io.github.tomlin256.brew-manager`, config and state in `~/Library/Application Support/brew-manager/`.
+
+## Outcome
+
+Filled in as the steps land.
+
+| Step | Commit | Deviation from the plan above |
+|---|---|---|
+| 1 | `feat(#1): workspace, toolchain, gate and CI` | `xtask` and its alias move to step 6: in step 1 it would have had no task. The gate formats with `cargo fmt --all --check`, which also covers `xtask` once it joins the workspace. CI caches the Cargo registry and `target/` with `actions/cache@v6`; `actions/checkout@v7`; both run on Node 24. `rustup toolchain install` updated rustup itself from 1.29.0 to 1.29.3 on the Mac |

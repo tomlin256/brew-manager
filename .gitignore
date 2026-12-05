@@ -1,0 +1,9 @@
+# Cargo build output, including the bundled .app under target/bundle/.
+# Cargo.lock is committed: this is an application.
+/target/
+
+# macOS Finder metadata
+.DS_Store
+
+# Claude Code per-user settings
+.claude/settings.local.json

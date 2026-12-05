@@ -7,11 +7,22 @@
 // full license information.
 // =============================================================================
 
-//! Running checks: one check as the app and `--check-once` both run it.
+//! Running checks: one check as the app and `--check-once` both run it, and
+//! the worker thread that runs them when [`Schedule`] says.
+//!
+//! The thread reads its inputs from a channel and runs each check itself,
+//! so inputs sent during a check wait for it to end. Each input carries the
+//! wall clock time it was sent at, which is what the schedule goes by.
 
-use crate::brew::{self, Package, Run, Timeouts};
+use crate::brew::{self, Group, Package, Run, Timeouts};
 use crate::config::{self, Config};
-use std::path::Path;
+use crate::schedule::{Schedule, Trigger};
+use crate::status::Status;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
 
 /// What one check found.
 #[derive(Debug)]
@@ -53,5 +64,281 @@ pub fn check(
     Outcome {
         config: Some(config),
         result,
+    }
+}
+
+/// An input to the worker thread, with the wall clock time it happened at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// Look at the clock. Only tests send ticks: with [`Clock::Wall`] the
+    /// thread looks by itself.
+    Tick(SystemTime),
+    /// Check Now was chosen.
+    CheckNow(SystemTime),
+    /// Something changed under Homebrew's prefix.
+    HomebrewChanged(SystemTime),
+}
+
+/// Where the worker thread's idea of the time comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    /// The wall clock. The thread also wakes by itself at the schedule's
+    /// deadlines, and at least once a minute.
+    Wall,
+    /// The inputs: the time starts at the given time and moves to each
+    /// input's. The thread acts only on inputs, and a check takes no time.
+    Inputs(SystemTime),
+}
+
+/// What the worker thread needs to run checks.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The config file, or why there is none to read.
+    pub config_file: Result<PathBuf, String>,
+    /// The brew to run whatever the config says (`--brew`).
+    pub brew_override: Option<PathBuf>,
+    pub timeouts: Timeouts,
+    pub clock: Clock,
+}
+
+/// Hears from the worker thread, on that thread.
+pub trait Observer: Send + 'static {
+    /// The status changed: a check started or finished.
+    fn status(&mut self, status: &Status);
+}
+
+/// The worker thread.
+pub struct Worker {
+    thread: JoinHandle<()>,
+    running: Arc<Mutex<Option<Group>>>,
+}
+
+impl Worker {
+    /// Starts the thread. Its first check starts at once; it ends once every
+    /// sender of `inputs` has been dropped and any running check has ended.
+    pub fn spawn(settings: Settings, inputs: Receiver<Input>, observer: impl Observer) -> Self {
+        let running = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&running);
+        let thread = thread::Builder::new()
+            .name("brew-manager worker".to_owned())
+            .spawn(move || run(&settings, &inputs, observer, &shared))
+            .expect("the worker thread starts");
+        Self { thread, running }
+    }
+
+    /// A handle that stops the running check, if there is one, as Quit does.
+    pub fn canceller(&self) -> Canceller {
+        Canceller(Arc::clone(&self.running))
+    }
+
+    /// Waits for the thread to end.
+    pub fn join(self) -> thread::Result<()> {
+        self.thread.join()
+    }
+}
+
+/// Stops the worker's running check. The default stops nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Canceller(Arc<Mutex<Option<Group>>>);
+
+impl Canceller {
+    /// Sends SIGTERM to the running check's brew, if a check is running.
+    pub fn cancel(&self) {
+        let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(group) = running.as_ref() {
+            group.terminate();
+        }
+    }
+}
+
+fn run(
+    settings: &Settings,
+    inputs: &Receiver<Input>,
+    mut observer: impl Observer,
+    running: &Mutex<Option<Group>>,
+) {
+    let mut schedule = Schedule::new(Config::default().check_interval);
+    let mut status = Status::default();
+    let mut input_time = match settings.clock {
+        Clock::Wall => SystemTime::now(),
+        Clock::Inputs(start) => start,
+    };
+    loop {
+        let now = match settings.clock {
+            Clock::Wall => SystemTime::now(),
+            Clock::Inputs(_) => input_time,
+        };
+        if let Some(trigger) = schedule.start_due(now) {
+            status.started();
+            observer.status(&status);
+            let outcome = run_check(settings, running);
+            let finished = match settings.clock {
+                Clock::Wall => SystemTime::now(),
+                Clock::Inputs(_) => now,
+            };
+            eprintln!("{}", log_line(finished, trigger, &outcome.result));
+            if let Some(config) = &outcome.config {
+                schedule.set_interval(config.check_interval);
+            }
+            schedule.finished(outcome.result.is_ok(), finished);
+            match outcome.result {
+                Ok(packages) => status.succeeded(packages, finished),
+                Err(reason) => status.failed(reason),
+            }
+            observer.status(&status);
+            continue;
+        }
+        let received = match settings.clock {
+            Clock::Wall => inputs.recv_timeout(schedule.next_wake(now)),
+            Clock::Inputs(_) => inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(Input::Tick(at)) => input_time = at,
+            Ok(Input::CheckNow(at)) => {
+                schedule.check_now(at);
+                input_time = input_time.max(at);
+            }
+            Ok(Input::HomebrewChanged(at)) => {
+                schedule.homebrew_changed(at);
+                input_time = input_time.max(at);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// One check, its brew's process group in `running` while it runs.
+fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
+    let set = |group| *running.lock().unwrap_or_else(PoisonError::into_inner) = group;
+    let outcome = match &settings.config_file {
+        Ok(config_file) => check(
+            config_file,
+            settings.brew_override.as_deref(),
+            settings.timeouts,
+            |group| set(Some(group)),
+        ),
+        Err(error) => Outcome {
+            config: None,
+            result: Err(error.clone()),
+        },
+    };
+    set(None);
+    outcome
+}
+
+/// The log line for a check: when it finished (UTC), why it ran, and what it
+/// found.
+fn log_line(at: SystemTime, trigger: Trigger, result: &Result<Vec<Package>, String>) -> String {
+    let found = match result {
+        Ok(packages) => {
+            let pinned = packages.iter().filter(|p| p.pinned).count();
+            format!("{} outdated, {pinned} of them pinned", packages.len())
+        }
+        Err(reason) => format!("failed: {}", reason.replace('\n', " | ")),
+    };
+    format!("{} check ({trigger:?}): {found}", utc(at))
+}
+
+/// `time` as "2026-12-05T14:03:12Z".
+fn utc(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let (days, secs) = (secs / 86_400, secs % 86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// The Gregorian date `days` after 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`, for days on or after the epoch).
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brew::Kind;
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn utc_formats_dates_across_leap_years() {
+        assert_eq!(utc(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(at(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(at(1_764_943_392)), "2025-12-05T14:03:12Z");
+        assert_eq!(utc(at(4_107_542_399)), "2100-02-28T23:59:59Z");
+        assert_eq!(utc(at(4_107_542_400)), "2100-03-01T00:00:00Z");
+        assert_eq!(
+            utc(SystemTime::UNIX_EPOCH - Duration::from_secs(1)),
+            "1970-01-01T00:00:00Z"
+        );
+    }
+
+    #[test]
+    fn log_lines_say_why_and_what() {
+        let package = |pinned| Package {
+            name: "wget".to_owned(),
+            kind: Kind::Formula,
+            installed_version: "1".to_owned(),
+            current_version: "2".to_owned(),
+            pinned,
+        };
+        assert_eq!(
+            log_line(
+                at(0),
+                Trigger::Start,
+                &Ok(vec![package(false), package(true)])
+            ),
+            "1970-01-01T00:00:00Z check (Start): 2 outdated, 1 of them pinned"
+        );
+        assert_eq!(
+            log_line(
+                at(0),
+                Trigger::Retry,
+                &Err("brew exited with status 1\nError: x".to_owned())
+            ),
+            "1970-01-01T00:00:00Z check (Retry): failed: brew exited with status 1 | Error: x"
+        );
+    }
+
+    #[test]
+    fn a_missing_config_file_fails_every_check_with_its_reason() {
+        let settings = Settings {
+            config_file: Err("HOME is not set; set HOME to your home folder".to_owned()),
+            brew_override: None,
+            timeouts: Timeouts::DEFAULT,
+            clock: Clock::Inputs(at(0)),
+        };
+        let running = Mutex::new(None);
+        let outcome = run_check(&settings, &running);
+        assert!(outcome.config.is_none());
+        assert_eq!(
+            outcome.result,
+            Err("HOME is not set; set HOME to your home folder".to_owned())
+        );
+    }
+
+    #[test]
+    fn cancelling_with_no_check_running_does_nothing() {
+        Canceller(Arc::new(Mutex::new(None))).cancel();
     }
 }

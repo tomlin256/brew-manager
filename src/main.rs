@@ -12,17 +12,19 @@
 use brew_manager::app::time::LocalTime;
 use brew_manager::brew::Timeouts;
 use brew_manager::status::Status;
-use brew_manager::{config, menu_model, worker};
+use brew_manager::{app, config, menu_model, worker};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
 const USAGE: &str = "\
-Usage: brew-manager --check-once [--config PATH] [--brew PATH]
+Usage: brew-manager [--config PATH] [--brew PATH]
+       brew-manager --check-once [--config PATH] [--brew PATH]
        brew-manager --help | --version
 
-Shows a menu bar status for outdated Homebrew packages.
+With no option, runs the menu bar app: a ! beside its icon while Homebrew
+packages can be upgraded, and the outdated packages in its menu.
 
 Options:
   --check-once   Check once, print what the menu would show and exit:
@@ -40,6 +42,7 @@ enum Command {
     Help,
     Version,
     CheckOnce(Paths),
+    App(Paths),
 }
 
 /// The paths the command line can set.
@@ -47,6 +50,16 @@ enum Command {
 struct Paths {
     config: Option<PathBuf>,
     brew: Option<PathBuf>,
+}
+
+impl Paths {
+    /// The config file: `--config`, else the one under the home folder.
+    fn config_file(&self) -> Result<PathBuf, String> {
+        match &self.config {
+            Some(path) => Ok(path.clone()),
+            None => config::home().map(|home| config::default_path(&home)),
+        }
+    }
 }
 
 /// Parses the arguments after the program name. The error is the message for
@@ -77,7 +90,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     if check_once {
         Ok(Command::CheckOnce(paths))
     } else {
-        Err("an option is required".to_owned())
+        Ok(Command::App(paths))
     }
 }
 
@@ -101,11 +114,7 @@ fn set_path(
 /// after a failed one.
 fn check_once(paths: &Paths) -> ExitCode {
     let mut status = Status::default();
-    let config_file = match &paths.config {
-        Some(path) => Ok(path.clone()),
-        None => config::home().map(|home| config::default_path(&home)),
-    };
-    let outcome = config_file.and_then(|config_file| {
+    let outcome = paths.config_file().and_then(|config_file| {
         worker::check(
             &config_file,
             paths.brew.as_deref(),
@@ -138,6 +147,15 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::CheckOnce(paths)) => check_once(&paths),
+        Ok(Command::App(paths)) => {
+            app::run(worker::Settings {
+                config_file: paths.config_file(),
+                brew_override: paths.brew,
+                timeouts: Timeouts::DEFAULT,
+                clock: worker::Clock::Wall,
+            });
+            ExitCode::SUCCESS
+        }
         Err(message) => {
             eprintln!("brew-manager: {message}\n\n{USAGE}");
             ExitCode::from(2)
@@ -221,8 +239,32 @@ mod tests {
     }
 
     #[test]
-    fn no_argument_is_an_error() {
-        assert_eq!(parse_strs(&[]), Err("an option is required".to_owned()));
+    fn no_option_runs_the_app() {
+        assert_eq!(parse_strs(&[]), Ok(Command::App(Paths::default())));
+        assert_eq!(
+            parse_strs(&["--brew", "/b/brew"]),
+            Ok(Command::App(Paths {
+                config: None,
+                brew: Some(PathBuf::from("/b/brew")),
+            }))
+        );
+    }
+
+    #[test]
+    fn config_file_is_the_option_else_under_home() {
+        let given = Paths {
+            config: Some(PathBuf::from("c.toml")),
+            brew: None,
+        };
+        assert_eq!(given.config_file(), Ok(PathBuf::from("c.toml")));
+        let default = Paths::default()
+            .config_file()
+            .expect("HOME is set for tests");
+        assert!(
+            default.ends_with("Library/Application Support/brew-manager/config.toml"),
+            "{}",
+            default.display()
+        );
     }
 
     #[test]

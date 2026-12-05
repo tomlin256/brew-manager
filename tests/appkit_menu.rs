@@ -1,0 +1,204 @@
+// =============================================================================
+// brew-manager — macOS menu bar status for outdated Homebrew packages
+//
+// Copyright (c) 2026 Rob Tomlin
+//
+// Licensed under the MIT License. See LICENSE file in the project root for
+// full license information.
+// =============================================================================
+
+//! The menu model rendered into real AppKit objects. AppKit wants the main
+//! thread, so this test has no harness: `main` runs each test in turn and a
+//! failure panics, failing the run.
+
+use brew_manager::app::menu::{self, Target};
+use brew_manager::brew::{Kind, Package};
+use brew_manager::menu_model::{self, Entry, TimeFormat};
+use brew_manager::status::{GoodCheck, Status};
+use brew_manager::worker::Canceller;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+/// Every time is "10:31", and never on an earlier day.
+struct FixedTime;
+
+impl TimeFormat for FixedTime {
+    fn is_earlier_day(&self, _time: SystemTime, _now: SystemTime) -> bool {
+        false
+    }
+
+    fn format(&self, _time: SystemTime, _with_date: bool) -> String {
+        "10:31".to_owned()
+    }
+}
+
+fn package(name: &str, kind: Kind, pinned: bool) -> Package {
+    Package {
+        name: name.to_owned(),
+        kind,
+        installed_version: "1.0".to_owned(),
+        current_version: "2.0".to_owned(),
+        pinned,
+    }
+}
+
+fn entries(packages: Vec<Package>) -> Vec<Entry> {
+    let status = Status {
+        last_good: Some(GoodCheck {
+            at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+            packages,
+        }),
+        failure: None,
+        running: false,
+    };
+    menu_model::entries(&status, SystemTime::now(), &FixedTime)
+}
+
+fn target(mtm: MainThreadMarker) -> Retained<Target> {
+    let (inputs, _receiver) = mpsc::channel();
+    Target::new(mtm, inputs, Canceller::default())
+}
+
+fn items(menu: &NSMenu) -> Vec<Retained<NSMenuItem>> {
+    (0..menu.numberOfItems())
+        .map(|index| menu.itemAtIndex(index).expect("an item at each index"))
+        .collect()
+}
+
+/// An item as (title, separator, enabled, key equivalent).
+fn describe(item: &NSMenuItem) -> (String, bool, bool, String) {
+    (
+        item.title().to_string(),
+        item.isSeparatorItem(),
+        item.isEnabled(),
+        item.keyEquivalent().to_string(),
+    )
+}
+
+fn menu_items_follow_the_model(mtm: MainThreadMarker) {
+    let target = target(mtm);
+    let menu = NSMenu::new(mtm);
+    let model = entries(vec![
+        package("wget", Kind::Formula, true),
+        package("node", Kind::Formula, false),
+        package("firefox", Kind::Cask, false),
+    ]);
+    menu::render(&menu, &model, &target, mtm);
+    assert!(!menu.autoenablesItems());
+    let described: Vec<_> = items(&menu).iter().map(|item| describe(item)).collect();
+    let row =
+        |title: &str, enabled: bool, key: &str| (title.to_owned(), false, enabled, key.to_owned());
+    let separator = (String::new(), true, false, String::new());
+    assert_eq!(
+        described,
+        [
+            row("2 updates available", false, ""),
+            row("Checked 10:31", false, ""),
+            separator.clone(),
+            row("Formulae (2)", true, ""),
+            row("Casks (1)", true, ""),
+            separator,
+            row("Check Now", true, "r"),
+            row("Quit Brew Manager", true, "q"),
+        ]
+    );
+
+    let items = items(&menu);
+    let formulae = items[3].submenu().expect("Formulae has a submenu");
+    assert!(!formulae.autoenablesItems());
+    let rows: Vec<_> = self::items(&formulae)
+        .iter()
+        .map(|item| describe(item))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            row("node 1.0 → 2.0", false, ""),
+            row("wget 1.0 → 2.0 (pinned)", false, ""),
+        ]
+    );
+    let casks = items[4].submenu().expect("Casks has a submenu");
+    assert_eq!(casks.numberOfItems(), 1);
+
+    for (index, selector) in [(6, sel!(checkNow:)), (7, sel!(quit:))] {
+        assert_eq!(items[index].action(), Some(selector), "item {index}");
+        assert!(
+            items[index].target().is_some(),
+            "item {index} has no target"
+        );
+    }
+    for index in [0, 1] {
+        assert_eq!(items[index].action(), None, "item {index}");
+    }
+    // AppKit gives an item with a submenu its own action, which opens it.
+    for index in [3, 4] {
+        assert_eq!(
+            items[index].action(),
+            Some(sel!(submenuAction:)),
+            "item {index}"
+        );
+    }
+}
+
+fn a_shorter_model_leaves_no_stale_item(mtm: MainThreadMarker) {
+    let target = target(mtm);
+    let menu = NSMenu::new(mtm);
+    let long = entries(vec![
+        package("node", Kind::Formula, false),
+        package("firefox", Kind::Cask, false),
+    ]);
+    menu::render(&menu, &long, &target, mtm);
+    assert_eq!(items(&menu).len(), long.len());
+    let short = entries(vec![]);
+    menu::render(&menu, &short, &target, mtm);
+    let titles: Vec<_> = items(&menu)
+        .iter()
+        .map(|item| item.title().to_string())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Up to date",
+            "Checked 10:31",
+            "",
+            "Check Now",
+            "Quit Brew Manager"
+        ]
+    );
+}
+
+fn each_symbol_resolves_to_a_template_image(_mtm: MainThreadMarker) {
+    for name in menu_model::SYMBOLS {
+        let image = menu::symbol_image(name).unwrap_or_else(|| panic!("no SF Symbol {name}"));
+        assert!(image.isTemplate(), "{name} is not a template");
+    }
+    assert!(menu::symbol_image("no.such.symbol.brew-manager").is_none());
+}
+
+/// A test: its name, and the function that panics if it fails.
+type Test = (&'static str, fn(MainThreadMarker));
+
+fn main() {
+    let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
+    let _app = NSApplication::sharedApplication(mtm);
+    let tests: [Test; 3] = [
+        ("menu_items_follow_the_model", menu_items_follow_the_model),
+        (
+            "a_shorter_model_leaves_no_stale_item",
+            a_shorter_model_leaves_no_stale_item,
+        ),
+        (
+            "each_symbol_resolves_to_a_template_image",
+            each_symbol_resolves_to_a_template_image,
+        ),
+    ];
+    println!("\nrunning {} tests", tests.len());
+    for (name, test) in tests {
+        test(mtm);
+        println!("test {name} ... ok");
+    }
+    println!("\ntest result: ok. {} passed; 0 failed\n", tests.len());
+}

@@ -27,6 +27,10 @@ Every `.rs` file starts with this banner, before any attribute or `use`:
 
 Unit tests live in the file they test (`#[cfg(test)] mod tests`). Tests that run the binary or another real process live in `tests/`.
 
+## AppKit and `unsafe`
+
+Only `src/app/` calls Apple's frameworks (AppKit, Foundation, UserNotifications) through `objc2`. `unsafe` is denied everywhere else except `src/sys.rs` (libc), and each `unsafe` block carries a `// SAFETY:` comment. AppKit objects stay on the main thread: the worker thread hands each `Status` to the main queue. Tests that need AppKit go in a `harness = false` test, whose `main` is on the main thread.
+
 ## Gate
 
 Every commit passes it, on the Mac and in CI (`.github/workflows/ci.yml`, on `macos-latest`):

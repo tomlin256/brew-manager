@@ -32,12 +32,14 @@ undocumented_unsafe_blocks = "deny"
 workspace = true
 
 [dependencies]
+block2 = "0.6.2"
 dispatch2 = "0.3.1"
 libc = "0.2.191"
 notify = "9.0.0"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.2.3"

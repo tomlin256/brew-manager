@@ -11,7 +11,7 @@
 //! process group of its own, and parsing what it prints.
 
 use crate::sys::{self, Signal};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read};
@@ -37,7 +37,8 @@ const STDOUT_LIMIT: u64 = 64 << 20;
 const STDERR_KEPT: usize = 64 << 10;
 
 /// Whether a package is a formula or a cask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Formula,
     Cask,

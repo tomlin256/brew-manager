@@ -145,21 +145,37 @@ enum Heard {
     Status(Status),
     /// A check finished, having run this brew.
     Checked(Option<PathBuf>),
+    /// A notification was posted with this text.
+    Alert(String),
 }
 
-/// Sends what it hears to a channel.
-struct Record(mpsc::Sender<Heard>);
+/// Sends what it hears to a channel. It can post alerts when `alerts` is
+/// set.
+struct Record {
+    heard: mpsc::Sender<Heard>,
+    alerts: bool,
+}
 
 impl worker::Observer for Record {
     fn status(&mut self, status: &Status) {
-        self.0
+        self.heard
             .send(Heard::Status(status.clone()))
             .expect("the test is listening");
     }
 
     fn checked(&mut self, outcome: &worker::Outcome) {
-        self.0
+        self.heard
             .send(Heard::Checked(outcome.brew.clone()))
+            .expect("the test is listening");
+    }
+
+    fn alerts_on(&self) -> bool {
+        self.alerts
+    }
+
+    fn alert(&mut self, text: &str) {
+        self.heard
+            .send(Heard::Alert(text.to_owned()))
             .expect("the test is listening");
     }
 }
@@ -173,6 +189,11 @@ fn after(secs: u64) -> SystemTime {
 /// `<dir>/config.toml`: starts it at `after(0)`, sends `inputs`, drops the
 /// sender and joins the thread. Returns everything the observer heard.
 fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Heard> {
+    run_worker_alerting(dir, brew, inputs, false)
+}
+
+/// [`run_worker`] with an observer that can post alerts if `alerts` is set.
+fn run_worker_alerting(dir: &Path, brew: &Path, inputs: &[Input], alerts: bool) -> Vec<Heard> {
     let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
     let settings = worker::Settings {
@@ -181,7 +202,11 @@ fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Heard> {
         timeouts: Timeouts::DEFAULT,
         clock: Clock::Inputs(after(0)),
     };
-    let worker = worker::Worker::spawn(settings, input_rx, Record(heard_tx));
+    let observer = Record {
+        heard: heard_tx,
+        alerts,
+    };
+    let worker = worker::Worker::spawn(settings, input_rx, observer);
     for input in inputs {
         input_tx.send(*input).expect("the worker is listening");
     }
@@ -191,10 +216,15 @@ fn run_worker(dir: &Path, brew: &Path, inputs: &[Input]) -> Vec<Heard> {
 }
 
 /// Checks that `heard` is `count` checks' worth, each a running status, the
-/// check's brew, then its result; returns the results.
+/// check's brew, then its result, with any alerts left out; returns the
+/// results.
 fn assert_checks(heard: &[Heard], count: usize) -> Vec<&Status> {
-    assert_eq!(heard.len(), 3 * count, "{heard:#?}");
-    heard
+    let checks: Vec<_> = heard
+        .iter()
+        .filter(|heard| !matches!(heard, Heard::Alert(_)))
+        .collect();
+    assert_eq!(checks.len(), 3 * count, "{heard:#?}");
+    checks
         .chunks(3)
         .map(|check| match check {
             [
@@ -217,7 +247,7 @@ fn brews(heard: &[Heard]) -> Vec<Option<PathBuf>> {
         .iter()
         .filter_map(|heard| match heard {
             Heard::Checked(brew) => Some(brew.clone()),
-            Heard::Status(_) => None,
+            Heard::Status(_) | Heard::Alert(_) => None,
         })
         .collect()
 }
@@ -359,4 +389,130 @@ fn a_bad_config_fails_the_check_without_running_brew() {
         "{failure}"
     );
     assert_eq!(brews(&heard), [None], "no brew was run");
+}
+
+/// The text of each notification posted.
+fn alerts(heard: &[Heard]) -> Vec<&str> {
+    heard
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Alert(text) => Some(text.as_str()),
+            Heard::Status(_) | Heard::Checked(_) => None,
+        })
+        .collect()
+}
+
+/// The state file beside the config in `dir`, if there is one.
+fn state(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("state.json")).ok()
+}
+
+const PINNED: Stand<'static> = Stand {
+    json: "outdated-pinned.json",
+    ..EMPTY
+};
+
+#[test]
+fn new_packages_are_posted_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    let heard = run_worker_alerting(dir.path(), &brew, &[Input::CheckNow(after(10))], true);
+    assert_checks(&heard, 2);
+    assert_eq!(
+        alerts(&heard),
+        ["1 Homebrew update: node"],
+        "wget is pinned"
+    );
+    let state = state(dir.path()).expect("a state file");
+    assert!(state.contains("\"node\""), "{state}");
+    assert!(!state.contains("\"wget\""), "{state}");
+}
+
+#[test]
+fn a_restart_posts_nothing_new() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    let first = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert_eq!(alerts(&first).len(), 1);
+    let second = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert_checks(&second, 1);
+    assert!(alerts(&second).is_empty(), "{second:#?}");
+}
+
+#[test]
+fn a_package_no_longer_outdated_drops_out_of_the_state() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    run_worker_alerting(dir.path(), &brew, &[], true);
+    let brew = stand_in(dir.path(), &EMPTY);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert!(alerts(&heard).is_empty());
+    let state = state(dir.path()).expect("a state file");
+    assert!(!state.contains("\"node\""), "{state}");
+}
+
+#[test]
+fn a_failed_check_drops_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    run_worker_alerting(dir.path(), &brew, &[], true);
+    let before = state(dir.path()).expect("a state file");
+    let failing = Stand {
+        exit: 1,
+        stderr: "Error: no network",
+        ..EMPTY
+    };
+    let brew = stand_in(dir.path(), &failing);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert!(assert_checks(&heard, 1)[0].failure.is_some());
+    assert_eq!(state(dir.path()), Some(before));
+}
+
+#[test]
+fn notify_off_posts_and_records_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    std::fs::write(dir.path().join("config.toml"), "notify = false\n").expect("write");
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert_checks(&heard, 1);
+    assert!(alerts(&heard).is_empty());
+    assert_eq!(state(dir.path()), None);
+}
+
+#[test]
+fn an_observer_that_cannot_post_records_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    let heard = run_worker(dir.path(), &brew, &[]);
+    assert!(alerts(&heard).is_empty());
+    assert_eq!(state(dir.path()), None, "so a later app still reports them");
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
+}
+
+#[test]
+fn a_corrupt_state_fails_the_check_and_posts_nothing_until_removed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &PINNED);
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "{").expect("write");
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    let failure = assert_checks(&heard, 1)[0]
+        .failure
+        .clone()
+        .expect("the check fails");
+    assert!(
+        failure.starts_with(&format!(
+            "{} is not a state file brew-manager wrote (",
+            path.display()
+        )),
+        "{failure}"
+    );
+    assert!(alerts(&heard).is_empty());
+    assert_eq!(state(dir.path()).as_deref(), Some("{"), "left as it was");
+
+    std::fs::remove_file(&path).expect("remove");
+    let heard = run_worker_alerting(dir.path(), &brew, &[], true);
+    assert_eq!(assert_checks(&heard, 1)[0].failure, None);
+    assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
 }

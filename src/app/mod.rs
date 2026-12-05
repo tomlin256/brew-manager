@@ -17,13 +17,15 @@
 //! [`Status`] to the main queue, where the icon and the menu are drawn again.
 
 pub mod menu;
+pub mod notifications;
 pub mod time;
 
 use crate::menu_model;
 use crate::status::Status;
 use crate::watch::Follower;
-use crate::worker::{self, Observer, Outcome, Settings, Worker};
+use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
 use dispatch2::DispatchQueue;
+use notifications::Notifier;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -65,10 +67,17 @@ impl Ui {
 /// Homebrew at the brew the check ran.
 struct AppObserver {
     follower: Follower,
+    /// `None` when the app runs without its bundle.
+    notifier: Option<Notifier>,
 }
 
 impl Observer for AppObserver {
     fn status(&mut self, status: &Status) {
+        // Ask macOS again as each check starts: its answer arrives before
+        // the check ends, so a change in System Settings applies to it.
+        if let (true, Some(notifier)) = (status.running, &self.notifier) {
+            notifier.ask();
+        }
         let status = status.clone();
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
@@ -85,6 +94,16 @@ impl Observer for AppObserver {
             eprintln!("{} {line}", worker::utc(SystemTime::now()));
         }
     }
+
+    fn alerts_on(&self) -> bool {
+        self.notifier.as_ref().is_some_and(Notifier::allowed)
+    }
+
+    fn alert(&mut self, text: &str) {
+        if let Some(notifier) = &self.notifier {
+            notifier.post(text);
+        }
+    }
 }
 
 /// Runs the menu bar app, with no Dock icon, until Quit ends the process.
@@ -98,8 +117,24 @@ pub fn run(settings: Settings) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     let (inputs, receiver) = mpsc::channel();
+    // Once macOS allows notifications, a check runs at once, so the list
+    // need not wait for the schedule. When they are allowed already, the
+    // answer comes during the first check, which then answers this too.
+    let allowed = inputs.clone();
+    let notifier = Notifier::new(move || {
+        // Fails only once the worker has ended.
+        let _ = allowed.send(Input::CheckNow(SystemTime::now()));
+    });
+    if notifier.is_none() {
+        eprintln!(
+            "{} {}",
+            worker::utc(SystemTime::now()),
+            notifications::NO_BUNDLE
+        );
+    }
     let observer = AppObserver {
         follower: Follower::new(inputs.clone()),
+        notifier,
     };
     let worker = Worker::spawn(settings, receiver, observer);
     let target = menu::Target::new(mtm, inputs, worker.canceller());

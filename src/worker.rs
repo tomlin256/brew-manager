@@ -17,6 +17,7 @@
 use crate::alerts;
 use crate::brew::{self, Group, Package, Run, Timeouts};
 use crate::config::{self, Config};
+use crate::relations::{self, Relations};
 use crate::schedule::{Schedule, Trigger};
 use crate::status::Status;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,15 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
+
+/// What a good check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Every outdated package, pinned ones included.
+    pub packages: Vec<Package>,
+    /// Which of them need which, or why `brew info` could not say.
+    pub relations: Result<Relations, String>,
+}
 
 /// What one check found.
 #[derive(Debug)]
@@ -33,19 +43,21 @@ pub struct Outcome {
     pub config: Option<Config>,
     /// The brew the check ran, if one was found.
     pub brew: Option<PathBuf>,
-    /// The outdated packages, or why the check failed.
-    pub result: Result<Vec<Package>, String>,
+    /// What the check found, or why it failed.
+    pub result: Result<Found, String>,
 }
 
 /// One check: reads the config at `config_file`, finds brew (`brew_override`,
 /// else the config's `brew_path`, else Homebrew's standard paths), and runs
-/// `brew outdated --json=v2` under `timeouts`. `started` gets the run's
+/// `brew outdated --json=v2` under `timeouts`. When that finds anything,
+/// `brew info --json=v2 --installed` follows, for the relations among the
+/// packages; its failure leaves the check good. `started` gets each run's
 /// process group as soon as brew starts, so the caller can cancel it.
 pub fn check(
     config_file: &Path,
     brew_override: Option<&Path>,
     timeouts: Timeouts,
-    started: impl FnOnce(brew::Group),
+    mut started: impl FnMut(brew::Group),
 ) -> Outcome {
     let config = match config::load(config_file) {
         Ok(config) => config,
@@ -75,11 +87,40 @@ pub fn check(
         })
         .and_then(brew::packages)
         .map_err(|error| error.to_string());
+    let result = result.map(|packages| {
+        let relations = if packages.is_empty() {
+            Ok(Relations::default())
+        } else {
+            relations_of(&brew, &packages, timeouts, &mut started)
+        };
+        Found {
+            packages,
+            relations,
+        }
+    });
     Outcome {
         config: Some(config),
         brew: Some(brew),
         result,
     }
+}
+
+/// The relations among `packages`, from `brew info --json=v2 --installed`
+/// under `timeouts`, or why there are none.
+fn relations_of(
+    brew: &Path,
+    packages: &[Package],
+    timeouts: Timeouts,
+    started: &mut impl FnMut(brew::Group),
+) -> Result<Relations, String> {
+    let json = Run::start(relations::info_command(brew))
+        .and_then(|run| {
+            started(run.group());
+            run.wait(timeouts)
+        })
+        .and_then(brew::utf8)
+        .map_err(|error| format!("brew info failed: {error}"))?;
+    relations::parse(&json, packages)
 }
 
 /// An input to the worker thread, with the wall clock time it happened at.
@@ -222,7 +263,7 @@ fn run(
             schedule.finished(outcome.result.is_ok(), finished);
             observer.checked(&outcome);
             match outcome.result {
-                Ok(packages) => status.succeeded(packages, finished),
+                Ok(found) => status.succeeded(found.packages, found.relations, finished),
                 Err(reason) => status.failed(reason),
             }
             observer.status(&status);
@@ -278,7 +319,7 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
 /// be read or written fails the check, so the menu names it, and nothing is
 /// posted until it is fixed or removed.
 fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observer) {
-    let (Ok(config_file), Some(config), Ok(packages)) =
+    let (Ok(config_file), Some(config), Ok(Found { packages, .. })) =
         (&settings.config_file, &outcome.config, &outcome.result)
     else {
         return;
@@ -305,14 +346,25 @@ fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observe
 }
 
 /// The log line for a check: when it finished (UTC), why it ran, and what it
-/// found.
-fn log_line(at: SystemTime, trigger: Trigger, result: &Result<Vec<Package>, String>) -> String {
+/// found, with why its relations are unknown if they are.
+fn log_line(at: SystemTime, trigger: Trigger, result: &Result<Found, String>) -> String {
+    let one_line = |reason: &str| reason.replace('\n', " | ");
     let found = match result {
-        Ok(packages) => {
+        Ok(Found {
+            packages,
+            relations,
+        }) => {
             let pinned = packages.iter().filter(|p| p.pinned).count();
-            format!("{} outdated, {pinned} of them pinned", packages.len())
+            let unknown = match relations {
+                Ok(_) => String::new(),
+                Err(reason) => format!("; dependencies unknown: {}", one_line(reason)),
+            };
+            format!(
+                "{} outdated, {pinned} of them pinned{unknown}",
+                packages.len()
+            )
         }
-        Err(reason) => format!("failed: {}", reason.replace('\n', " | ")),
+        Err(reason) => format!("failed: {}", one_line(reason)),
     };
     format!("{} check ({trigger:?}): {found}", utc(at))
 }
@@ -379,13 +431,21 @@ mod tests {
             current_version: "2".to_owned(),
             pinned,
         };
+        let found = |relations| {
+            Ok(Found {
+                packages: vec![package(false), package(true)],
+                relations,
+            })
+        };
         assert_eq!(
-            log_line(
-                at(0),
-                Trigger::Start,
-                &Ok(vec![package(false), package(true)])
-            ),
+            log_line(at(0), Trigger::Start, &found(Ok(Relations::default()))),
             "1970-01-01T00:00:00Z check (Start): 2 outdated, 1 of them pinned"
+        );
+        let failed = "brew info failed: brew exited with status 1\nError: y".to_owned();
+        assert_eq!(
+            log_line(at(0), Trigger::Schedule, &found(Err(failed))),
+            "1970-01-01T00:00:00Z check (Schedule): 2 outdated, 1 of them pinned; \
+             dependencies unknown: brew info failed: brew exited with status 1 | Error: y"
         );
         assert_eq!(
             log_line(

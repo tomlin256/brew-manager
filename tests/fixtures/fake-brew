@@ -9,9 +9,18 @@
 # =============================================================================
 #
 # A stand-in for Homebrew's brew in brew-manager's tests. It changes nothing.
-# It accepts only `outdated --json=v2` (else it exits 64), and then:
+# It accepts only `outdated --json=v2` and `info --json=v2 --installed` (else
+# it exits 64). For either:
 #
 #   FAKE_BREW_LOG          appends its arguments, one line per run, to this file
+#
+# For `info --json=v2 --installed`:
+#
+#   FAKE_BREW_INFO_JSON    prints this file on stdout
+#   FAKE_BREW_INFO_EXIT    exits with this status (default 0)
+#
+# For `outdated --json=v2`:
+#
 #   FAKE_BREW_TTY          writes its controlling terminal, as `ps -o tty=`
 #                          prints it (`??` for none), to this file
 #   FAKE_BREW_JSON         prints this file on stdout
@@ -31,16 +40,26 @@
 #   FAKE_BREW_ESCAPE       with FAKE_BREW_BLOCK, starts the child in a process
 #                          group of its own, out of reach of signals to brew's
 
-if [ "$*" != "outdated --json=v2" ]; then
-  echo "fake-brew: unexpected arguments: $*" >&2
-  if [ -n "$FAKE_BREW_BLOCK" ]; then
-    echo "unexpected arguments: $*" > "$FAKE_BREW_BLOCK"
-  fi
-  exit 64
-fi
+case "$*" in
+  "outdated --json=v2" | "info --json=v2 --installed") ;;
+  *)
+    echo "fake-brew: unexpected arguments: $*" >&2
+    if [ -n "$FAKE_BREW_BLOCK" ]; then
+      echo "unexpected arguments: $*" > "$FAKE_BREW_BLOCK"
+    fi
+    exit 64
+    ;;
+esac
 
 if [ -n "$FAKE_BREW_LOG" ]; then
   echo "$*" >> "$FAKE_BREW_LOG"
+fi
+
+if [ "$1" = info ]; then
+  if [ -n "$FAKE_BREW_INFO_JSON" ]; then
+    cat "$FAKE_BREW_INFO_JSON"
+  fi
+  exit "${FAKE_BREW_INFO_EXIT:-0}"
 fi
 
 if [ -n "$FAKE_BREW_TTY" ]; then

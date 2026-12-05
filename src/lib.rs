@@ -15,6 +15,7 @@ pub mod app;
 pub mod brew;
 pub mod config;
 pub mod menu_model;
+pub mod relations;
 pub mod schedule;
 pub mod status;
 pub mod sys;

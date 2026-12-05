@@ -15,7 +15,8 @@
 //! sender, and joins the thread, so every status it published is in hand and
 //! nothing waits on a timer.
 
-use brew_manager::brew::Timeouts;
+use brew_manager::brew::{Kind, Timeouts};
+use brew_manager::relations::{Key, Relations};
 use brew_manager::status::Status;
 use brew_manager::worker::{self, Clock, Input};
 use std::path::{Path, PathBuf};
@@ -26,17 +27,29 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// What a stand-in brew does when run.
+/// What a stand-in brew does when run: `json`, `exit` and `stderr` for
+/// `brew outdated`, `info` (a fixture, or `""` for no output) and
+/// `info_exit` for `brew info`.
 struct Stand<'a> {
     json: &'a str,
     exit: u8,
     stderr: &'a str,
+    info: &'a str,
+    info_exit: u8,
 }
 
 const EMPTY: Stand<'static> = Stand {
     json: "outdated-empty.json",
     exit: 0,
     stderr: "",
+    info: "info-installed.json",
+    info_exit: 0,
+};
+
+/// Outdated packages that `info-installed.json` lists, some needing others.
+const RELATED: Stand<'static> = Stand {
+    json: "outdated-related.json",
+    ..EMPTY
 };
 
 /// A script in `dir` that runs the stand-in as `stand` says, logging each
@@ -44,12 +57,19 @@ const EMPTY: Stand<'static> = Stand {
 /// set the environment of the process it runs in.
 fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     let brew = dir.join("brew");
+    let info = if stand.info.is_empty() {
+        String::new()
+    } else {
+        fixtures().join(stand.info).display().to_string()
+    };
     let script = format!(
         "#!/bin/sh\nFAKE_BREW_JSON='{}' FAKE_BREW_EXIT={} FAKE_BREW_STDERR='{}' \
+         FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
          FAKE_BREW_LOG='{}' exec '{}' \"$@\"\n",
         fixtures().join(stand.json).display(),
         stand.exit,
         stand.stderr,
+        stand.info_exit,
         dir.join("runs").display(),
         fixtures().join("fake-brew").display()
     );
@@ -63,9 +83,20 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     brew
 }
 
-/// How many times the stand-in in `dir` ran.
+/// The arguments of each run of the stand-in in `dir`, in order.
+fn log(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("runs")).map_or_else(
+        |_| Vec::new(),
+        |log| log.lines().map(str::to_owned).collect(),
+    )
+}
+
+/// How many checks ran the stand-in in `dir`: its runs of `brew outdated`.
 fn runs(dir: &Path) -> usize {
-    std::fs::read_to_string(dir.join("runs")).map_or(0, |log| log.lines().count())
+    log(dir)
+        .iter()
+        .filter(|run| *run == "outdated --json=v2")
+        .count()
 }
 
 #[test]
@@ -90,6 +121,7 @@ fn check_reads_the_config_runs_brew_and_hands_over_its_group() {
     let names: Vec<_> = outcome
         .result
         .expect("the check succeeds")
+        .packages
         .into_iter()
         .map(|p| p.name)
         .collect();
@@ -103,7 +135,7 @@ fn check_runs_the_configured_brew_when_there_is_no_override() {
     let config = dir.path().join("config.toml");
     std::fs::write(&config, format!("brew_path = \"{}\"\n", brew.display())).expect("write");
     let outcome = worker::check(&config, None, Timeouts::DEFAULT, |_| {});
-    assert_eq!(outcome.result, Ok(Vec::new()));
+    assert_eq!(outcome.result.map(|found| found.packages), Ok(Vec::new()));
     assert_eq!(runs(dir.path()), 1);
 }
 
@@ -137,6 +169,99 @@ fn check_with_a_missing_brew_fails_naming_it() {
         error.starts_with("cannot run /nonexistent/brew: "),
         "{error}"
     );
+}
+
+/// One check with the stand-in in `dir` doing as `stand` says, with no
+/// config file; also returns how many runs' groups were handed over.
+fn check_with(dir: &Path, stand: &Stand) -> (worker::Outcome, usize) {
+    let brew = stand_in(dir, stand);
+    let mut groups = 0;
+    let config = dir.join("config.toml");
+    let outcome = worker::check(&config, Some(&brew), Timeouts::DEFAULT, |_| groups += 1);
+    (outcome, groups)
+}
+
+fn formula(name: &str) -> Key {
+    Key::new(Kind::Formula, name)
+}
+
+fn cask(name: &str) -> Key {
+    Key::new(Kind::Cask, name)
+}
+
+#[test]
+fn a_check_that_finds_packages_reads_their_relations() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (outcome, groups) = check_with(dir.path(), &RELATED);
+    assert_eq!(
+        log(dir.path()),
+        ["outdated --json=v2", "info --json=v2 --installed"]
+    );
+    assert_eq!(groups, 2, "each run's group is handed over");
+    let found = outcome.result.expect("the check succeeds");
+    assert_eq!(found.packages.len(), 5);
+    let relations = found.relations.expect("the relations were read");
+    assert_eq!(
+        relations.needs(&formula("zstd")),
+        [&formula("lz4"), &formula("xz")]
+    );
+    assert_eq!(
+        relations.needs(&cask("wine-stable")),
+        [&cask("gstreamer-runtime")]
+    );
+    assert_eq!(relations.used_by(&formula("lz4")), [&formula("zstd")]);
+}
+
+#[test]
+fn a_check_that_finds_nothing_runs_no_info() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (outcome, groups) = check_with(dir.path(), &EMPTY);
+    assert_eq!(log(dir.path()), ["outdated --json=v2"]);
+    assert_eq!(groups, 1);
+    let found = outcome.result.expect("the check succeeds");
+    assert_eq!(found.relations, Ok(Relations::default()));
+}
+
+#[test]
+fn a_failed_info_leaves_the_packages_and_carries_why() {
+    let cases = [
+        (
+            Stand {
+                info_exit: 1,
+                ..RELATED
+            },
+            "brew info failed: brew exited with status 1",
+        ),
+        (
+            Stand {
+                info: "not-json.txt",
+                ..RELATED
+            },
+            "brew info printed output that does not parse: expected value at line 1 column 1",
+        ),
+        (
+            Stand {
+                info: "",
+                ..RELATED
+            },
+            "brew info printed output that does not parse: EOF while parsing a value at line 1 \
+             column 0",
+        ),
+        (
+            Stand {
+                info: "outdated-empty.json",
+                ..RELATED
+            },
+            "brew info does not list the formula lz4, which brew outdated lists",
+        ),
+    ];
+    for (stand, reason) in cases {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (outcome, _) = check_with(dir.path(), &stand);
+        let found = outcome.result.expect("the check succeeds");
+        assert_eq!(found.packages.len(), 5, "{reason}");
+        assert_eq!(found.relations, Err(reason.to_owned()));
+    }
 }
 
 /// What an observer heard from the worker, in order.
@@ -284,6 +409,20 @@ fn a_due_tick_gives_one_check_and_a_tick_before_it_none() {
     assert_eq!(good.at, after(interval));
     assert_eq!(good.packages.len(), 2);
     assert_eq!(results[1].failure, None);
+}
+
+#[test]
+fn the_status_of_a_good_check_carries_its_relations() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &RELATED);
+    let heard = run_worker(dir.path(), &brew, &[]);
+    let results = assert_checks(&heard, 1);
+    let good = results[0].last_good.as_ref().expect("a good check");
+    let relations = good.relations.as_ref().expect("the relations were read");
+    assert_eq!(
+        relations.needs(&formula("zstd")),
+        [&formula("lz4"), &formula("xz")]
+    );
 }
 
 #[test]

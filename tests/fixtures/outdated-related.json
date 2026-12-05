@@ -1,0 +1,52 @@
+{
+  "formulae": [
+    {
+      "name": "lz4",
+      "installed_versions": [
+        "1.10.0"
+      ],
+      "current_version": "1.11.1",
+      "pinned": false,
+      "pinned_version": null
+    },
+    {
+      "name": "xz",
+      "installed_versions": [
+        "5.8.3",
+        "5.8.4"
+      ],
+      "current_version": "5.8.5",
+      "pinned": false,
+      "pinned_version": null
+    },
+    {
+      "name": "zstd",
+      "installed_versions": [
+        "1.5.7_1"
+      ],
+      "current_version": "1.6.0",
+      "pinned": false,
+      "pinned_version": null
+    }
+  ],
+  "casks": [
+    {
+      "name": "gstreamer-runtime",
+      "installed_versions": [
+        "1.26.9"
+      ],
+      "current_version": "1.28.6",
+      "pinned": false,
+      "pinned_version": null
+    },
+    {
+      "name": "wine-stable",
+      "installed_versions": [
+        "10.0_3"
+      ],
+      "current_version": "11.0_1",
+      "pinned": false,
+      "pinned_version": null
+    }
+  ]
+}

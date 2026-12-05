@@ -37,7 +37,7 @@ fn help_lists_every_option() {
     let out = run(&["--help"]);
     assert_eq!(out.status.code(), Some(0));
     let help = text(&out.stdout);
-    for option in ["--help", "--version"] {
+    for option in ["--check-once", "--config", "--brew", "--help", "--version"] {
         assert!(help.contains(option), "--help lacks {option}:\n{help}");
     }
 }
@@ -52,4 +52,114 @@ fn unknown_option_exits_2_naming_it() {
         err.starts_with("brew-manager: unknown option `--frobnicate`\n"),
         "stderr: {err}"
     );
+}
+
+fn fixtures() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// `--check-once` with the stand-in brew, a config file at `config` (absent
+/// unless the test writes it), and the stand-in's settings in `env`.
+fn check_once(config: &std::path::Path, env: &[(&str, std::ffi::OsString)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_brew-manager"))
+        .arg("--check-once")
+        .arg("--config")
+        .arg(config)
+        .arg("--brew")
+        .arg(fixtures().join("fake-brew"))
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .output()
+        .expect("brew-manager runs")
+}
+
+fn json(name: &str) -> (&'static str, std::ffi::OsString) {
+    ("FAKE_BREW_JSON", fixtures().join(name).into_os_string())
+}
+
+#[test]
+fn check_once_up_to_date_prints_up_to_date_and_exits_0() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out = check_once(
+        &dir.path().join("config.toml"),
+        &[json("outdated-empty.json")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert_eq!(lines[0], "Up to date");
+    assert!(lines[1].starts_with("Checked "), "{stdout}");
+}
+
+#[test]
+fn check_once_outdated_prints_the_header_and_every_row_and_exits_0() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out = check_once(
+        &dir.path().join("config.toml"),
+        &[json("outdated-mac.json")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "76 updates available");
+    assert!(lines[1].starts_with("Checked "), "{stdout}");
+    assert_eq!(lines[2], "Formulae (73)");
+    assert!(lines.contains(&"  ada-url 4.0.0_1 → 4.1.1_1"), "{stdout}");
+    assert!(lines.contains(&"Casks (3)"), "{stdout}");
+    assert!(
+        lines.contains(&"  claude 1.9659.2 → 18.35363.2"),
+        "{stdout}"
+    );
+    let fixture = std::fs::read_to_string(fixtures().join("outdated-mac.json")).expect("fixture");
+    let packages = brew_manager::brew::parse(&fixture).expect("fixture parses");
+    for package in &packages {
+        let row = format!("  {} ", package.name);
+        assert!(
+            lines.iter().any(|line| line.starts_with(&row)),
+            "no row for {}",
+            package.name
+        );
+    }
+    assert_eq!(lines.len(), 2 + 2 + packages.len(), "{stdout}");
+}
+
+#[test]
+fn check_once_with_a_failing_brew_prints_check_failed_and_exits_1() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out = check_once(
+        &dir.path().join("config.toml"),
+        &[
+            ("FAKE_BREW_EXIT", "1".into()),
+            ("FAKE_BREW_STDERR", "Error: no network".into()),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stdout),
+        "Check failed: brew exited with status 1\nError: no network\n"
+    );
+}
+
+#[test]
+fn check_once_with_a_bad_config_exits_1_naming_the_key() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "check_interval_hours = 0\n").expect("write config");
+    let out = check_once(&config, &[json("outdated-empty.json")]);
+    assert_eq!(out.status.code(), Some(1));
+    // The message wraps onto more lines; where depends on the temp path.
+    let stdout = text(&out.stdout);
+    let expected = format!(
+        "Check failed: {}: check_interval_hours must be a whole number of hours from 1 to 24, not 0",
+        config.display()
+    );
+    let unspaced = |text: &str| text.split_whitespace().collect::<String>();
+    assert_eq!(unspaced(&stdout), unspaced(&expected), "{stdout}");
+    assert!(stdout.starts_with("Check failed:"), "{stdout}");
+    for line in stdout.lines() {
+        assert!(
+            line.chars().count() <= brew_manager::menu_model::LINE_WIDTH,
+            "{line}"
+        );
+    }
 }

@@ -12,9 +12,10 @@
 //! config file.
 //!
 //! A package is reported once at each version it is outdated at, unless it
-//! is pinned. A good check records exactly the unpinned packages it found,
-//! so one no longer outdated drops out, and the file stays the size of the
-//! list.
+//! is pinned. A good check records each unpinned package it found, and keeps
+//! the record of each pinned one already reported at its current version, so
+//! unpinning a package reports it only at a version not reported before.
+//! Every other record drops out, so the file stays the size of the list.
 
 use crate::brew::{Kind, Package};
 use serde::{Deserialize, Serialize};
@@ -67,14 +68,16 @@ pub fn new_packages<'a>(state: &State, packages: &'a [Package]) -> Vec<&'a Packa
         .collect()
 }
 
-/// The state after a good check that found `packages`, once its new ones
-/// are reported: every unpinned package, at its current version.
-pub fn next_state(packages: &[Package]) -> State {
+/// The state after a good check that found `packages`, following `state`,
+/// once its new ones are reported: every unpinned package at its current
+/// version, and every pinned one that `state` holds at it.
+pub fn next_state(state: &State, packages: &[Package]) -> State {
     State {
         reported: packages
             .iter()
-            .filter(|package| !package.pinned)
-            .map(Reported::of)
+            .map(|package| (package.pinned, Reported::of(package)))
+            .filter(|(pinned, reported)| !pinned || state.reported.contains(reported))
+            .map(|(_, reported)| reported)
             .collect(),
     }
 }
@@ -175,7 +178,10 @@ mod tests {
     /// The new packages of a check that found `packages` after `state`, and
     /// the state after it.
     fn check(state: &State, packages: &[Package]) -> (Vec<String>, State) {
-        (names(&new_packages(state, packages)), next_state(packages))
+        (
+            names(&new_packages(state, packages)),
+            next_state(state, packages),
+        )
     }
 
     #[test]
@@ -240,6 +246,35 @@ mod tests {
     }
 
     #[test]
+    fn a_package_reported_then_pinned_is_not_new_when_unpinned() {
+        let found = [package("wget", "2.0"), package("node", "2.0")];
+        let (_, state) = check(&State::default(), &found);
+        let (new, pinned_state) = check(&state, &[pinned("wget", "2.0"), package("node", "2.0")]);
+        assert!(new.is_empty(), "{new:?}");
+        assert_eq!(pinned_state, state, "the pinned one keeps its record");
+        let (new, _) = check(&pinned_state, &found);
+        assert!(new.is_empty(), "{new:?}");
+    }
+
+    #[test]
+    fn a_package_pinned_before_it_was_reported_is_new_when_unpinned() {
+        let (_, state) = check(&State::default(), &[pinned("wget", "2.0")]);
+        assert_eq!(state, State::default());
+        let (new, _) = check(&state, &[package("wget", "2.0")]);
+        assert_eq!(new, ["wget"]);
+    }
+
+    #[test]
+    fn a_package_that_moved_on_while_pinned_is_new_when_unpinned() {
+        let (_, state) = check(&State::default(), &[package("wget", "2.0")]);
+        let (new, state) = check(&state, &[pinned("wget", "2.1")]);
+        assert!(new.is_empty(), "{new:?}");
+        assert_eq!(state, State::default(), "2.1 was never reported");
+        let (new, _) = check(&state, &[package("wget", "2.1")]);
+        assert_eq!(new, ["wget"]);
+    }
+
+    #[test]
     fn a_formula_and_a_cask_of_one_name_are_two_packages() {
         let cask = Package {
             kind: Kind::Cask,
@@ -287,13 +322,16 @@ mod tests {
     fn a_state_round_trips() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("brew-manager/state.json");
-        let state = next_state(&[
-            package("wget", "2.0"),
-            Package {
-                kind: Kind::Cask,
-                ..package("firefox", "134.0,2")
-            },
-        ]);
+        let state = next_state(
+            &State::default(),
+            &[
+                package("wget", "2.0"),
+                Package {
+                    kind: Kind::Cask,
+                    ..package("firefox", "134.0,2")
+                },
+            ],
+        );
         save(&path, &state).expect("save makes the folder and writes");
         assert_eq!(load(&path), Ok(state));
         assert!(
@@ -344,9 +382,9 @@ mod tests {
     fn a_failed_rename_leaves_the_old_file_whole() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("state.json");
-        let old = next_state(&[package("wget", "2.0")]);
+        let old = next_state(&State::default(), &[package("wget", "2.0")]);
         save(&path, &old).expect("the old state");
-        let new = next_state(&[package("node", "2.0")]);
+        let new = next_state(&State::default(), &[package("node", "2.0")]);
         let error = save_with(&path, &new, |_, _| Err(io::Error::other("disk full")))
             .expect_err("the rename fails");
         assert_eq!(

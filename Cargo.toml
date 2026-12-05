@@ -1,14 +1,24 @@
 [package]
 name = "brew-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "macOS menu bar status for outdated Homebrew packages"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# `xtask` holds `cargo xtask bundle`, `install` and `uninstall`.
+[workspace]
+members = ["xtask"]
+
+# One version for the app and `xtask`, which writes it into the bundle.
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
-description = "macOS menu bar status for outdated Homebrew packages"
 license = "MIT"
 repository = "https://github.com/tomlin256/brew-manager"
-publish = false
-
-[workspace]
 
 # `unsafe` is allowed only where a module opts in with `#![allow(unsafe_code)]`:
 # `src/app/` (AppKit) and `src/sys.rs` (libc). Each block carries `// SAFETY:`.

@@ -14,6 +14,7 @@
 //! so inputs sent during a check wait for it to end. Each input carries the
 //! wall clock time it was sent at, which is what the schedule goes by.
 
+use crate::alerts;
 use crate::brew::{self, Group, Package, Run, Timeouts};
 use crate::config::{self, Config};
 use crate::schedule::{Schedule, Trigger};
@@ -122,6 +123,17 @@ pub trait Observer: Send + 'static {
     /// A check finished; called before [`Observer::status`] hears its
     /// result.
     fn checked(&mut self, _outcome: &Outcome) {}
+
+    /// Whether alerts can be posted now: the app runs from its bundle and
+    /// macOS allows its notifications. While they cannot, the worker neither
+    /// posts nor records any package as reported. The default is no.
+    fn alerts_on(&self) -> bool {
+        false
+    }
+
+    /// Posts `text` as a notification. Called only while
+    /// [`Observer::alerts_on`].
+    fn alert(&mut self, _text: &str) {}
 }
 
 /// The worker thread.
@@ -188,7 +200,8 @@ fn run(
         if let Some(trigger) = schedule.start_due(now) {
             status.started();
             observer.status(&status);
-            let outcome = run_check(settings, running);
+            let mut outcome = run_check(settings, running);
+            alert(settings, &mut outcome, &mut observer);
             let finished = match settings.clock {
                 Clock::Wall => SystemTime::now(),
                 Clock::Inputs(_) => now,
@@ -244,6 +257,38 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
     };
     set(None);
     outcome
+}
+
+/// After a good check, while the config's `notify` is on and the observer
+/// can post: posts the packages newly outdated, and records what is
+/// reported in the state file beside the config. A state file that cannot
+/// be read or written fails the check, so the menu names it, and nothing is
+/// posted until it is fixed or removed.
+fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observer) {
+    let (Ok(config_file), Some(config), Ok(packages)) =
+        (&settings.config_file, &outcome.config, &outcome.result)
+    else {
+        return;
+    };
+    if !config.notify || !observer.alerts_on() {
+        return;
+    }
+    let path = alerts::state_path(config_file);
+    let recorded = alerts::load(&path).and_then(|state| {
+        let new = alerts::new_packages(&state, packages);
+        if !new.is_empty() {
+            observer.alert(&alerts::text(&new));
+        }
+        let next = alerts::next_state(packages);
+        if next == state {
+            Ok(())
+        } else {
+            alerts::save(&path, &next)
+        }
+    });
+    if let Err(error) = recorded {
+        outcome.result = Err(error);
+    }
 }
 
 /// The log line for a check: when it finished (UTC), why it ran, and what it

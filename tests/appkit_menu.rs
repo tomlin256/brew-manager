@@ -7,11 +7,13 @@
 // full license information.
 // =============================================================================
 
-//! The menu model rendered into real AppKit objects. AppKit wants the main
-//! thread, so this test has no harness: `main` runs each test in turn and a
-//! failure panics, failing the run.
+//! The menu model rendered into real AppKit objects, and the notifier in a
+//! process with no bundle. AppKit wants the main thread, so this test has no
+//! harness: `main` runs each test in turn and a failure panics, failing the
+//! run.
 
 use brew_manager::app::menu::{self, Target};
+use brew_manager::app::notifications::Notifier;
 use brew_manager::brew::{Kind, Package};
 use brew_manager::menu_model::{self, Entry, TimeFormat};
 use brew_manager::status::{GoodCheck, Status};
@@ -19,6 +21,7 @@ use brew_manager::worker::Canceller;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+use objc2_foundation::NSBundle;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
@@ -178,13 +181,22 @@ fn each_symbol_resolves_to_a_template_image(_mtm: MainThreadMarker) {
     assert!(menu::symbol_image("no.such.symbol.brew-manager").is_none());
 }
 
+fn without_a_bundle_there_is_no_notifier(_mtm: MainThreadMarker) {
+    assert!(
+        NSBundle::mainBundle().bundleIdentifier().is_none(),
+        "a test binary has no bundle identifier"
+    );
+    // UNUserNotificationCenter would raise here: the notifier never asks it.
+    assert!(Notifier::new(|| {}).is_none());
+}
+
 /// A test: its name, and the function that panics if it fails.
 type Test = (&'static str, fn(MainThreadMarker));
 
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 3] = [
+    let tests: [Test; 4] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
@@ -193,6 +205,10 @@ fn main() {
         (
             "each_symbol_resolves_to_a_template_image",
             each_symbol_resolves_to_a_template_image,
+        ),
+        (
+            "without_a_bundle_there_is_no_notifier",
+            without_a_bundle_there_is_no_notifier,
         ),
     ];
     println!("\nrunning {} tests", tests.len());

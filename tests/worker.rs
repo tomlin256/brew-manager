@@ -425,6 +425,12 @@ const PINNED: Stand<'static> = Stand {
     ..EMPTY
 };
 
+/// [`PINNED`]'s packages with wget unpinned.
+const UNPINNED: Stand<'static> = Stand {
+    json: "outdated-unpinned.json",
+    ..EMPTY
+};
+
 #[test]
 fn new_packages_are_posted_once() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -462,6 +468,23 @@ fn a_package_no_longer_outdated_drops_out_of_the_state() {
     assert!(alerts(&heard).is_empty());
     let state = state(dir.path()).expect("a state file");
     assert!(!state.contains("\"node\""), "{state}");
+}
+
+#[test]
+fn a_package_reported_then_pinned_is_not_posted_again_when_unpinned() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &UNPINNED);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
+    assert_eq!(alerts(&heard), ["2 Homebrew updates: node, wget"]);
+    let brew = stand_in(dir.path(), &PINNED);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
+    assert!(alerts(&heard).is_empty(), "{heard:#?}");
+    let state = state(dir.path()).expect("a state file");
+    assert!(state.contains("\"wget\""), "{state}");
+    let brew = stand_in(dir.path(), &UNPINNED);
+    let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
+    assert_checks(&heard, 1);
+    assert!(alerts(&heard).is_empty(), "{heard:#?}");
 }
 
 #[test]

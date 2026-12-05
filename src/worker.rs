@@ -291,7 +291,7 @@ fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observe
         if !new.is_empty() {
             observer.alert(&alerts::text(&new));
         }
-        let next = alerts::next_state(packages);
+        let next = alerts::next_state(&state, packages);
         if next == state {
             Ok(())
         } else {

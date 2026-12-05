@@ -10,6 +10,11 @@
 //! The parts of brew-manager that the binary, its tests and the bundle tasks
 //! share. The binary (`src/main.rs`) parses the command line and runs them.
 
+pub mod app;
 pub mod brew;
 pub mod config;
+pub mod menu_model;
+pub mod schedule;
+pub mod status;
 pub mod sys;
+pub mod worker;

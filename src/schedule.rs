@@ -1,0 +1,505 @@
+// =============================================================================
+// brew-manager — macOS menu bar status for outdated Homebrew packages
+//
+// Copyright (c) 2026 Rob Tomlin
+//
+// Licensed under the MIT License. See LICENSE file in the project root for
+// full license information.
+// =============================================================================
+
+//! When to check: the worker's state machine. It is fed inputs with the wall
+//! clock time they happened at and holds no clock of its own, so tests drive
+//! it with explicit times.
+//!
+//! - The first check is due at once.
+//! - After a good check the next is due once the wall clock passes its start
+//!   by the interval. The wall clock keeps running while the Mac sleeps, so a
+//!   check that fell due in sleep runs at the first look after waking.
+//! - After a failure the next is due after 1 min, doubling with each failure
+//!   in a row, capped at the interval.
+//! - Check Now starts a check at once, unless the press came before the last
+//!   check finished: that check answers it.
+//! - Each Homebrew change restarts a quiet timer; a check starts when it
+//!   expires. Changes during a check count.
+//! - A wall clock earlier than the time a wait started from makes the check
+//!   due: the clock was moved back.
+
+use std::time::{Duration, SystemTime};
+
+/// How long Homebrew must be quiet after a change before a check.
+pub const QUIET: Duration = Duration::from_secs(30);
+
+/// The longest the worker waits between looks at the clock.
+pub const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// The wait after a first failure; it doubles with each failure in a row.
+pub const FIRST_RETRY: Duration = Duration::from_secs(60);
+
+/// Why a check started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// The first check after the worker starts.
+    Start,
+    /// Check Now was pressed.
+    CheckNow,
+    /// A retry after a failed check.
+    Retry,
+    /// The interval since the last good check has passed.
+    Schedule,
+    /// Homebrew changed and has been quiet since.
+    HomebrewChanged,
+}
+
+/// A check that is due `after` the time `from`, or at once if the wall clock
+/// reads earlier than `from`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Due {
+    from: SystemTime,
+    after: Duration,
+    trigger: Trigger,
+}
+
+impl Due {
+    fn at(&self) -> SystemTime {
+        self.from.checked_add(self.after).unwrap_or(self.from)
+    }
+
+    fn is_due(&self, now: SystemTime) -> bool {
+        now < self.from || now >= self.at()
+    }
+}
+
+/// The worker's state machine.
+#[derive(Debug, Clone)]
+pub struct Schedule {
+    interval: Duration,
+    /// The start of the running check, if one is running.
+    running: Option<SystemTime>,
+    /// When the last check finished, if one has.
+    last_finish: Option<SystemTime>,
+    /// The next check from the schedule or a retry; `None` before the first.
+    next: Option<Due>,
+    /// Failed checks in a row.
+    failures: u32,
+    /// Check Now was pressed and no check has answered it yet.
+    check_now: bool,
+    /// When the quiet timer expires, if Homebrew changed.
+    quiet_until: Option<SystemTime>,
+}
+
+impl Schedule {
+    /// A schedule with checks `interval` apart, its first check due at once.
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            running: None,
+            last_finish: None,
+            next: None,
+            failures: 0,
+            check_now: false,
+            quiet_until: None,
+        }
+    }
+
+    /// Changes the interval, which also moves the next scheduled check, and
+    /// the cap on the wait between retries.
+    pub fn set_interval(&mut self, interval: Duration) {
+        self.interval = interval;
+        if let Some(next) = &mut self.next {
+            next.after = match next.trigger {
+                Trigger::Retry => retry_wait(self.failures, interval),
+                _ => interval,
+            };
+        }
+    }
+
+    /// The interval between good checks.
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// Whether a check is running.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Check Now was pressed at `at`.
+    pub fn check_now(&mut self, at: SystemTime) {
+        let answered = self.running.is_some() || self.last_finish.is_some_and(|end| at <= end);
+        if !answered {
+            self.check_now = true;
+        }
+    }
+
+    /// Homebrew changed at `at`: the quiet timer restarts from then.
+    pub fn homebrew_changed(&mut self, at: SystemTime) {
+        let until = at.checked_add(QUIET).unwrap_or(at);
+        self.quiet_until = Some(self.quiet_until.map_or(until, |old| old.max(until)));
+    }
+
+    /// If a check is due at `now` and none is running, marks one running
+    /// from `now` and says why.
+    pub fn start_due(&mut self, now: SystemTime) -> Option<Trigger> {
+        if self.running.is_some() {
+            return None;
+        }
+        let trigger = self.due(now)?;
+        self.running = Some(now);
+        self.check_now = false;
+        if self
+            .quiet_until
+            .is_some_and(|until| quiet_expired(until, now))
+        {
+            self.quiet_until = None;
+        }
+        Some(trigger)
+    }
+
+    /// Why a check is due at `now`, if one is.
+    fn due(&self, now: SystemTime) -> Option<Trigger> {
+        let Some(next) = self.next else {
+            return Some(Trigger::Start);
+        };
+        if self.check_now {
+            return Some(Trigger::CheckNow);
+        }
+        if next.is_due(now) {
+            return Some(next.trigger);
+        }
+        if self
+            .quiet_until
+            .is_some_and(|until| quiet_expired(until, now))
+        {
+            return Some(Trigger::HomebrewChanged);
+        }
+        None
+    }
+
+    /// The running check finished at `now`: `ok` if it gave a result.
+    pub fn finished(&mut self, ok: bool, now: SystemTime) {
+        let started = self.running.take().unwrap_or(now);
+        self.last_finish = Some(now);
+        self.next = Some(if ok {
+            self.failures = 0;
+            Due {
+                from: started,
+                after: self.interval,
+                trigger: Trigger::Schedule,
+            }
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            Due {
+                from: now,
+                after: retry_wait(self.failures, self.interval),
+                trigger: Trigger::Retry,
+            }
+        });
+    }
+
+    /// How long the worker may wait at `now` before it looks again: until
+    /// the nearest of the next check and the quiet timer, zero if a check is
+    /// due, and never more than [`MAX_WAIT`].
+    pub fn next_wake(&self, now: SystemTime) -> Duration {
+        if self.running.is_none() && self.due(now).is_some() {
+            return Duration::ZERO;
+        }
+        [self.next.map(|next| next.at()), self.quiet_until]
+            .into_iter()
+            .flatten()
+            .map(|at| at.duration_since(now).unwrap_or(Duration::ZERO))
+            .fold(MAX_WAIT, Duration::min)
+    }
+}
+
+/// Whether a quiet timer that runs until `until` has expired at `now`. A
+/// timer that would run longer than [`QUIET`] from `now` has expired too:
+/// the clock was moved back.
+fn quiet_expired(until: SystemTime, now: SystemTime) -> bool {
+    now >= until || until.duration_since(now).is_ok_and(|left| left > QUIET)
+}
+
+/// The wait before retrying after `failures` failures in a row: 1, 2, 4 …
+/// min, never more than `interval`.
+pub fn retry_wait(failures: u32, interval: Duration) -> Duration {
+    let doublings = failures.saturating_sub(1).min(20);
+    FIRST_RETRY
+        .checked_mul(1 << doublings)
+        .unwrap_or(interval)
+        .min(interval)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: Duration = Duration::from_secs(3600);
+    const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
+    /// A fixed point in time, plus `secs`.
+    fn t(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + secs)
+    }
+
+    fn mins(m: u64) -> u64 {
+        m * 60
+    }
+
+    /// A schedule whose first check started at t(0) and succeeded at t(1).
+    fn after_one_good_check() -> Schedule {
+        let mut schedule = Schedule::new(INTERVAL);
+        assert_eq!(schedule.start_due(t(0)), Some(Trigger::Start));
+        schedule.finished(true, t(1));
+        schedule
+    }
+
+    #[test]
+    fn the_start_checks_at_once() {
+        let mut schedule = Schedule::new(INTERVAL);
+        assert_eq!(schedule.next_wake(t(0)), Duration::ZERO);
+        assert_eq!(schedule.start_due(t(0)), Some(Trigger::Start));
+        assert!(schedule.is_running());
+    }
+
+    #[test]
+    fn no_second_check_starts_while_one_runs() {
+        let mut schedule = Schedule::new(INTERVAL);
+        schedule.start_due(t(0));
+        assert_eq!(schedule.start_due(t(0)), None);
+        assert_eq!(schedule.start_due(t(7 * 3600)), None);
+    }
+
+    #[test]
+    fn due_at_the_interval_after_the_last_start() {
+        let mut schedule = after_one_good_check();
+        let interval = INTERVAL.as_secs();
+        assert_eq!(schedule.start_due(t(interval - 1)), None);
+        assert_eq!(schedule.start_due(t(interval)), Some(Trigger::Schedule));
+    }
+
+    #[test]
+    fn a_check_that_fell_due_in_sleep_runs_at_the_first_look_after() {
+        let mut schedule = after_one_good_check();
+        // A 9 h sleep: the first look after it is 9 h on.
+        assert_eq!(schedule.start_due(t(9 * 3600)), Some(Trigger::Schedule));
+    }
+
+    #[test]
+    fn a_clock_moved_back_makes_a_check_due() {
+        let mut schedule = after_one_good_check();
+        assert_eq!(schedule.start_due(t(0) - HOUR), Some(Trigger::Schedule));
+    }
+
+    #[test]
+    fn failures_retry_at_1_2_4_min_capped_at_the_interval() {
+        let mut schedule = Schedule::new(Duration::from_secs(mins(10)));
+        schedule.start_due(t(0));
+        let mut now = 0;
+        for wait in [1, 2, 4, 8, 10, 10] {
+            schedule.finished(false, t(now));
+            let due = now + mins(wait);
+            assert_eq!(schedule.start_due(t(due - 1)), None, "{wait} min");
+            assert_eq!(
+                schedule.start_due(t(due)),
+                Some(Trigger::Retry),
+                "{wait} min"
+            );
+            now = due;
+        }
+    }
+
+    #[test]
+    fn a_success_resets_the_backoff() {
+        let mut schedule = Schedule::new(INTERVAL);
+        schedule.start_due(t(0));
+        schedule.finished(false, t(0));
+        schedule.start_due(t(mins(1)));
+        schedule.finished(false, t(mins(1)));
+        schedule.start_due(t(mins(3)));
+        schedule.finished(true, t(mins(3)));
+        // The next failure waits 1 min again.
+        let start = mins(3) + INTERVAL.as_secs();
+        assert_eq!(schedule.start_due(t(start)), Some(Trigger::Schedule));
+        schedule.finished(false, t(start));
+        assert_eq!(schedule.start_due(t(start + mins(1) - 1)), None);
+        assert_eq!(schedule.start_due(t(start + mins(1))), Some(Trigger::Retry));
+    }
+
+    #[test]
+    fn retry_wait_doubles_and_saturates() {
+        assert_eq!(retry_wait(1, INTERVAL), Duration::from_secs(60));
+        assert_eq!(retry_wait(2, INTERVAL), Duration::from_secs(120));
+        assert_eq!(retry_wait(3, INTERVAL), Duration::from_secs(240));
+        assert_eq!(retry_wait(u32::MAX, INTERVAL), INTERVAL);
+    }
+
+    #[test]
+    fn check_now_starts_a_check_at_once() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        assert_eq!(schedule.next_wake(t(100)), Duration::ZERO);
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::CheckNow));
+        schedule.finished(true, t(101));
+        assert_eq!(schedule.start_due(t(102)), None);
+    }
+
+    #[test]
+    fn check_now_during_a_check_gives_no_second_check() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        schedule.start_due(t(100));
+        schedule.check_now(t(101));
+        schedule.finished(true, t(102));
+        assert_eq!(schedule.start_due(t(103)), None);
+    }
+
+    #[test]
+    fn check_now_pressed_during_a_check_but_seen_after_it_gives_no_second_check() {
+        // The worker reads its channel only between checks.
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        schedule.start_due(t(100));
+        schedule.finished(true, t(110));
+        schedule.check_now(t(105));
+        assert_eq!(schedule.start_due(t(111)), None);
+    }
+
+    #[test]
+    fn events_at_t_and_t_plus_20_give_one_check_at_t_plus_50() {
+        let mut schedule = after_one_good_check();
+        let event = 1000;
+        schedule.homebrew_changed(t(event));
+        schedule.homebrew_changed(t(event + 20));
+        assert_eq!(schedule.start_due(t(event + 30)), None);
+        assert_eq!(schedule.start_due(t(event + 49)), None);
+        assert_eq!(
+            schedule.start_due(t(event + 50)),
+            Some(Trigger::HomebrewChanged)
+        );
+        schedule.finished(true, t(event + 51));
+        assert_eq!(schedule.start_due(t(event + 200)), None);
+    }
+
+    #[test]
+    fn events_during_a_check_give_one_check_after_it_after_the_quiet_time() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(1000));
+        schedule.start_due(t(1000));
+        schedule.homebrew_changed(t(1005));
+        schedule.homebrew_changed(t(1008));
+        schedule.finished(true, t(1010));
+        assert_eq!(schedule.start_due(t(1037)), None);
+        assert_eq!(schedule.start_due(t(1038)), Some(Trigger::HomebrewChanged));
+        schedule.finished(true, t(1039));
+        assert_eq!(schedule.start_due(t(1100)), None);
+    }
+
+    #[test]
+    fn a_check_ending_after_the_quiet_time_is_followed_by_one_at_once() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(1000));
+        schedule.start_due(t(1000));
+        schedule.homebrew_changed(t(1001));
+        schedule.finished(true, t(1040));
+        assert_eq!(schedule.start_due(t(1040)), Some(Trigger::HomebrewChanged));
+    }
+
+    #[test]
+    fn a_check_started_after_the_quiet_time_answers_the_changes() {
+        let mut schedule = after_one_good_check();
+        schedule.homebrew_changed(t(1000));
+        schedule.check_now(t(1040));
+        assert_eq!(schedule.start_due(t(1040)), Some(Trigger::CheckNow));
+        schedule.finished(true, t(1041));
+        assert_eq!(schedule.start_due(t(1100)), None);
+    }
+
+    #[test]
+    fn a_check_started_within_the_quiet_time_leaves_the_timer_running() {
+        let mut schedule = after_one_good_check();
+        schedule.homebrew_changed(t(1000));
+        schedule.check_now(t(1010));
+        assert_eq!(schedule.start_due(t(1010)), Some(Trigger::CheckNow));
+        schedule.finished(true, t(1011));
+        assert_eq!(schedule.start_due(t(1030)), Some(Trigger::HomebrewChanged));
+    }
+
+    #[test]
+    fn a_quiet_timer_left_far_ahead_by_a_clock_moved_back_has_expired() {
+        let mut schedule = after_one_good_check();
+        schedule.homebrew_changed(t(5000));
+        assert_eq!(schedule.start_due(t(1000)), Some(Trigger::HomebrewChanged));
+    }
+
+    #[test]
+    fn next_wake_is_the_nearest_deadline_and_at_most_60_s() {
+        let secs = Duration::from_secs;
+        let interval = INTERVAL.as_secs();
+        let mut schedule = after_one_good_check();
+        assert_eq!(
+            schedule.next_wake(t(100)),
+            MAX_WAIT,
+            "the schedule, hours away"
+        );
+        assert_eq!(
+            schedule.next_wake(t(interval - 10)),
+            secs(10),
+            "the schedule"
+        );
+        schedule.homebrew_changed(t(interval - 100));
+        assert_eq!(
+            schedule.next_wake(t(interval - 100)),
+            secs(30),
+            "the quiet timer, nearer than the schedule"
+        );
+
+        let mut failing = Schedule::new(INTERVAL);
+        failing.start_due(t(0));
+        failing.finished(false, t(0));
+        assert_eq!(failing.next_wake(t(45)), secs(15), "the first retry");
+        failing.homebrew_changed(t(10));
+        assert_eq!(
+            failing.next_wake(t(10)),
+            secs(30),
+            "the quiet timer, nearer than the retry"
+        );
+        assert_eq!(failing.start_due(t(40)), Some(Trigger::HomebrewChanged));
+        failing.finished(false, t(40));
+        assert_eq!(failing.next_wake(t(40)), MAX_WAIT, "a retry 2 min away");
+        assert_eq!(failing.next_wake(t(130)), secs(30), "the retry");
+    }
+
+    #[test]
+    fn a_due_check_wakes_at_once() {
+        let schedule = after_one_good_check();
+        assert_eq!(
+            schedule.next_wake(t(INTERVAL.as_secs() + 1)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_shorter_interval_applies_to_the_pending_check() {
+        let mut schedule = after_one_good_check();
+        schedule.set_interval(HOUR);
+        assert_eq!(schedule.interval(), HOUR);
+        assert_eq!(schedule.start_due(t(3599)), None);
+        assert_eq!(schedule.start_due(t(3600)), Some(Trigger::Schedule));
+    }
+
+    #[test]
+    fn a_shorter_interval_caps_a_pending_retry() {
+        let mut schedule = Schedule::new(INTERVAL);
+        for (start, wait) in [(0, 1), (60, 2), (180, 4)] {
+            assert!(schedule.start_due(t(start)).is_some(), "{start}");
+            schedule.finished(false, t(start));
+            assert_eq!(
+                schedule.next_wake(t(start)),
+                MAX_WAIT.min(Duration::from_secs(mins(wait)))
+            );
+        }
+        // The third retry was 4 min away; the new interval caps it at 3.
+        schedule.set_interval(Duration::from_secs(mins(3)));
+        assert_eq!(schedule.start_due(t(180 + mins(3) - 1)), None);
+        assert_eq!(schedule.start_due(t(180 + mins(3))), Some(Trigger::Retry));
+    }
+}

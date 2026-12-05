@@ -11,6 +11,7 @@
 //! a check is running.
 
 use crate::brew::Package;
+use crate::relations::Relations;
 use std::time::SystemTime;
 
 /// A check that gave a result.
@@ -20,6 +21,9 @@ pub struct GoodCheck {
     pub at: SystemTime,
     /// Every outdated package, pinned ones included.
     pub packages: Vec<Package>,
+    /// Which of them need which, or why `brew info` could not say. The menu
+    /// does without it.
+    pub relations: Result<Relations, String>,
 }
 
 /// The state of the checks so far.
@@ -40,11 +44,21 @@ impl Status {
         self.running = true;
     }
 
-    /// The running check, finished at `at`, found `packages` outdated.
-    pub fn succeeded(&mut self, packages: Vec<Package>, at: SystemTime) {
+    /// The running check, finished at `at`, found `packages` outdated, and
+    /// `relations` among them or why it could not.
+    pub fn succeeded(
+        &mut self,
+        packages: Vec<Package>,
+        relations: Result<Relations, String>,
+        at: SystemTime,
+    ) {
         self.running = false;
         self.failure = None;
-        self.last_good = Some(GoodCheck { at, packages });
+        self.last_good = Some(GoodCheck {
+            at,
+            packages,
+            relations,
+        });
     }
 
     /// The running check failed, for `reason`.
@@ -100,21 +114,42 @@ mod tests {
         status.failed("no network".to_owned());
         assert!(!status.running);
         status.started();
-        status.succeeded(vec![package("wget", false)], at(10));
+        status.succeeded(
+            vec![package("wget", false)],
+            Ok(Relations::default()),
+            at(10),
+        );
         assert_eq!(status.failure, None);
         assert_eq!(
             status.last_good,
             Some(GoodCheck {
                 at: at(10),
-                packages: vec![package("wget", false)]
+                packages: vec![package("wget", false)],
+                relations: Ok(Relations::default()),
             })
         );
     }
 
     #[test]
+    fn a_good_check_whose_relations_failed_is_good() {
+        let mut status = Status::default();
+        status.failed("no network".to_owned());
+        let reason = "brew info failed: brew exited with status 1".to_owned();
+        status.succeeded(vec![package("wget", false)], Err(reason.clone()), at(10));
+        assert_eq!(status.failure, None);
+        let good = status.last_good.expect("a good check");
+        assert_eq!(good.packages, [package("wget", false)]);
+        assert_eq!(good.relations, Err(reason));
+    }
+
+    #[test]
     fn a_failure_keeps_the_last_good_result() {
         let mut status = Status::default();
-        status.succeeded(vec![package("wget", false)], at(10));
+        status.succeeded(
+            vec![package("wget", false)],
+            Ok(Relations::default()),
+            at(10),
+        );
         status.started();
         status.failed("no network".to_owned());
         assert_eq!(status.failure.as_deref(), Some("no network"));
@@ -124,7 +159,11 @@ mod tests {
     #[test]
     fn pinned_packages_are_not_upgradable() {
         let mut status = Status::default();
-        status.succeeded(vec![package("wget", true), package("node", false)], at(10));
+        status.succeeded(
+            vec![package("wget", true), package("node", false)],
+            Ok(Relations::default()),
+            at(10),
+        );
         let names: Vec<_> = status.upgradable().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["node"]);
     }

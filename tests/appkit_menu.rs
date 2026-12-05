@@ -16,6 +16,7 @@ use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
 use brew_manager::brew::{Kind, Package};
 use brew_manager::menu_model::{self, Entry, TimeFormat};
+use brew_manager::relations::Relations;
 use brew_manager::status::{GoodCheck, Status};
 use brew_manager::worker::Canceller;
 use objc2::rc::Retained;
@@ -53,6 +54,7 @@ fn entries(packages: Vec<Package>) -> Vec<Entry> {
         last_good: Some(GoodCheck {
             at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
             packages,
+            relations: Ok(Relations::default()),
         }),
         failure: None,
         running: false,

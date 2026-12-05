@@ -124,7 +124,7 @@ fn check_once(paths: &Paths) -> ExitCode {
         .result
     });
     match outcome {
-        Ok(packages) => status.succeeded(packages, SystemTime::now()),
+        Ok(found) => status.succeeded(found.packages, found.relations, SystemTime::now()),
         Err(reason) => status.failed(reason),
     }
     let entries = menu_model::entries(&status, SystemTime::now(), &LocalTime::new());

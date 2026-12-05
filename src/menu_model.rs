@@ -281,6 +281,7 @@ fn write_text(entries: &[Entry], depth: usize, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relations::Relations;
     use crate::status::GoodCheck;
     use std::time::Duration;
 
@@ -333,7 +334,11 @@ mod tests {
 
     fn good(packages: Vec<Package>, at: SystemTime) -> Status {
         Status {
-            last_good: Some(GoodCheck { at, packages }),
+            last_good: Some(GoodCheck {
+                at,
+                packages,
+                relations: Ok(Relations::default()),
+            }),
             failure: None,
             running: false,
         }

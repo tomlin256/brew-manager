@@ -1,0 +1,1273 @@
+{
+  "formulae": [
+    {
+      "name": "libtiff",
+      "full_name": "libtiff",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "versioned_formulae": [],
+      "desc": "TIFF library and utilities",
+      "license": "libtiff",
+      "homepage": "https://libtiff.gitlab.io/libtiff/",
+      "versions": {
+        "stable": "4.7.2",
+        "head": null,
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a"
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 2,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any",
+              "url": "https://ghcr.io/v2/homebrew/core/libtiff/blobs/sha256:2678f5bb80b0578e79c76f747b637781ab3629b0c393e8c7d060ead4d42f9d6c",
+              "sha256": "2678f5bb80b0578e79c76f747b637781ab3629b0c393e8c7d060ead4d42f9d6c"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [],
+      "dependencies": [
+        "jpeg-turbo",
+        "webp",
+        "xz",
+        "zstd"
+      ],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/libtiff/4.7.1_1/sbom.spdx.json",
+          "version": "4.7.1_1",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1775309547,
+          "runtime_dependencies": [
+            {
+              "full_name": "jpeg-turbo",
+              "version": "3.1.4.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "3.1.4.1",
+              "declared_directly": true
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.3",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "5.8.3",
+              "declared_directly": true
+            },
+            {
+              "full_name": "lz4",
+              "version": "1.10.0",
+              "revision": 0,
+              "bottle_rebuild": 1,
+              "pkg_version": "1.10.0",
+              "declared_directly": false
+            },
+            {
+              "full_name": "zstd",
+              "version": "1.5.7",
+              "revision": 1,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.5.7_1",
+              "declared_directly": true
+            }
+          ],
+          "installed_on_request": false
+        }
+      ],
+      "linked_keg": "4.7.1_1",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "77f68d31882f522b96964d0003441e793afbf6a5",
+      "ruby_source_path": "Formula/lib/libtiff.rb",
+      "ruby_source_checksum": {
+        "sha256": "d91ffbd6e6a71c90e05f16165dc78ddd2c2b2a41ebb38beb57c545138fab84cb"
+      }
+    },
+    {
+      "name": "lz4",
+      "full_name": "lz4",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "versioned_formulae": [],
+      "desc": "Extremely Fast Compression algorithm",
+      "license": "BSD-2-Clause",
+      "homepage": "https://lz4.github.io/lz4/",
+      "versions": {
+        "stable": "1.11.1",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://github.com/lz4/lz4/archive/refs/tags/v1.11.1.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7"
+        },
+        "head": {
+          "url": "https://github.com/lz4/lz4.git",
+          "branch": "dev",
+          "using": null
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 0,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any",
+              "url": "https://ghcr.io/v2/homebrew/core/lz4/blobs/sha256:b2422bda202e4a59007a9189493902ac7a75423640081da43de9281a89770d5c",
+              "sha256": "b2422bda202e4a59007a9189493902ac7a75423640081da43de9281a89770d5c"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [
+        "cmake"
+      ],
+      "dependencies": [],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/lz4/1.10.0/sbom.spdx.json",
+          "version": "1.10.0",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1769353658,
+          "runtime_dependencies": [],
+          "installed_on_request": false
+        }
+      ],
+      "linked_keg": "1.10.0",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "77f68d31882f522b96964d0003441e793afbf6a5",
+      "ruby_source_path": "Formula/l/lz4.rb",
+      "ruby_source_checksum": {
+        "sha256": "75292ba5186536dd958c784412a10c8591149e8c541879669159684385721a3b"
+      }
+    },
+    {
+      "name": "node",
+      "full_name": "node",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [
+        "node.js",
+        "node@26",
+        "nodejs",
+        "npm"
+      ],
+      "versioned_formulae": [
+        "node@24",
+        "node@22",
+        "node@20"
+      ],
+      "desc": "Open-source, cross-platform JavaScript runtime environment",
+      "license": "MIT",
+      "homepage": "https://nodejs.org/",
+      "versions": {
+        "stable": "26.14.0",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0.tar.xz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "41986f2c0cca26730f1861865b4f2ef51b15abc16865f564ca20f87010aad622"
+        },
+        "head": {
+          "url": "https://github.com/nodejs/node.git",
+          "branch": "main",
+          "using": null
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 1,
+      "version_scheme": 0,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 1,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": "/opt/homebrew/Cellar",
+              "url": "https://ghcr.io/v2/homebrew/core/node/blobs/sha256:804f508ef2fe2d492c5cb899d23c401f38a6ef950e183839c4062d9ed7e35b85",
+              "sha256": "804f508ef2fe2d492c5cb899d23c401f38a6ef950e183839c4062d9ed7e35b85"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [
+        "highway",
+        "pkgconf",
+        "python@3.15",
+        "rust"
+      ],
+      "dependencies": [
+        "abseil",
+        "ada-url",
+        "brotli",
+        "c-ares",
+        "hdrhistogram_c",
+        "icu4c@79",
+        "libffi",
+        "libnghttp2",
+        "libuv",
+        "llhttp",
+        "merve",
+        "nbytes",
+        "openssl@4",
+        "simdjson",
+        "simdutf",
+        "sqlite",
+        "uvwasi",
+        "zstd"
+      ],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [
+        "python"
+      ],
+      "uses_from_macos_bounds": [
+        {}
+      ],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [
+        "bin/npm",
+        "bin/npx"
+      ],
+      "caveats": "Single Executable Application is disabled as it doesn't work with shared libnode.\n",
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/node/26.13.0_2/sbom.spdx.json",
+          "version": "26.13.0_2",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1793734351,
+          "runtime_dependencies": [
+            {
+              "full_name": "abseil",
+              "version": "20260817.0",
+              "revision": 0,
+              "bottle_rebuild": 1,
+              "pkg_version": "20260817.0",
+              "declared_directly": true,
+              "compatibility_version": 3
+            },
+            {
+              "full_name": "fmt",
+              "version": "12.2.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "12.2.0",
+              "declared_directly": false,
+              "compatibility_version": 2
+            },
+            {
+              "full_name": "icu4c@79",
+              "version": "79.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "79.1",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "simdutf",
+              "version": "9.3.3",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "9.3.3",
+              "declared_directly": true,
+              "compatibility_version": 7
+            },
+            {
+              "full_name": "ada-url",
+              "version": "4.0.0",
+              "revision": 1,
+              "bottle_rebuild": 0,
+              "pkg_version": "4.0.0_1",
+              "declared_directly": true,
+              "compatibility_version": 2
+            },
+            {
+              "full_name": "brotli",
+              "version": "1.2.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.2.1",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "c-ares",
+              "version": "1.34.9",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.34.9",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "hdrhistogram_c",
+              "version": "0.12.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "0.12.1",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "libffi",
+              "version": "3.8.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "3.8.0",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "libnghttp2",
+              "version": "1.71.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.71.0",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "libuv",
+              "version": "1.53.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.53.0",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "llhttp",
+              "version": "9.4.3",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "9.4.3",
+              "declared_directly": true,
+              "compatibility_version": 2
+            },
+            {
+              "full_name": "merve",
+              "version": "1.2.2",
+              "revision": 4,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.2.2_4",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "nbytes",
+              "version": "0.1.4",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "0.1.4",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-10-20",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "2026-10-20",
+              "declared_directly": false,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "openssl@4",
+              "version": "4.1.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "4.1.0",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "simdjson",
+              "version": "5.1.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "5.1.1",
+              "declared_directly": true,
+              "compatibility_version": 2
+            },
+            {
+              "full_name": "readline",
+              "version": "8.3.6",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "8.3.6",
+              "declared_directly": false,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "sqlite",
+              "version": "3.54.1",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "3.54.1",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "uvwasi",
+              "version": "0.0.23",
+              "revision": 0,
+              "bottle_rebuild": 1,
+              "pkg_version": "0.0.23",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "lz4",
+              "version": "1.10.0",
+              "revision": 0,
+              "bottle_rebuild": 3,
+              "pkg_version": "1.10.0",
+              "declared_directly": false,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.4",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "5.8.4",
+              "declared_directly": false,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "zstd",
+              "version": "1.5.7",
+              "revision": 1,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.5.7_1",
+              "declared_directly": true,
+              "compatibility_version": 1
+            },
+            {
+              "full_name": "highway",
+              "version": "1.4.0",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "1.4.0",
+              "declared_directly": true,
+              "compatibility_version": 1
+            }
+          ],
+          "installed_on_request": true
+        }
+      ],
+      "linked_keg": "26.13.0_2",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [
+        {
+          "path": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules"
+          },
+          "type": "mkdir_p"
+        },
+        {
+          "path": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man1"
+          },
+          "type": "mkdir_p"
+        },
+        {
+          "path": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man5"
+          },
+          "type": "mkdir_p"
+        },
+        {
+          "path": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man7"
+          },
+          "type": "mkdir_p"
+        },
+        {
+          "paths": [
+            {
+              "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm"
+            }
+          ],
+          "recursive": true,
+          "guards": [
+            {
+              "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm",
+              "condition": "if_exists",
+              "id": "1"
+            }
+          ],
+          "type": "remove"
+        },
+        {
+          "source": {
+            "path": "{{libexec}}/lib/node_modules/npm"
+          },
+          "target": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules"
+          },
+          "recursive": true,
+          "type": "copy"
+        },
+        {
+          "source": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm/bin/npm-cli.js"
+          },
+          "target": {
+            "path": "{{bin}}/npm"
+          },
+          "force": true,
+          "type": "symlink"
+        },
+        {
+          "source": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm/bin/npx-cli.js"
+          },
+          "target": {
+            "path": "{{bin}}/npx"
+          },
+          "force": true,
+          "type": "symlink"
+        },
+        {
+          "source": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm/man/man1/{npm,npx,package-}*"
+          },
+          "target": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man1"
+          },
+          "force": true,
+          "source_glob": true,
+          "type": "symlink"
+        },
+        {
+          "source": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm/man/man5/{npm,npx,package-}*"
+          },
+          "target": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man5"
+          },
+          "force": true,
+          "source_glob": true,
+          "type": "symlink"
+        },
+        {
+          "source": {
+            "path": "{{HOMEBREW_PREFIX}}/lib/node_modules/npm/man/man7/{npm,npx,package-}*"
+          },
+          "target": {
+            "path": "{{HOMEBREW_PREFIX}}/share/man/man7"
+          },
+          "force": true,
+          "source_glob": true,
+          "type": "symlink"
+        }
+      ],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "77f68d31882f522b96964d0003441e793afbf6a5",
+      "ruby_source_path": "Formula/n/node.rb",
+      "ruby_source_checksum": {
+        "sha256": "0e49aa44c10fcccc85e0672994db8a101a1de08594e4a9939107698ca7496ce4"
+      }
+    },
+    {
+      "name": "xz",
+      "full_name": "xz",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "versioned_formulae": [],
+      "desc": "General-purpose data compression with high compression ratio",
+      "license": "0BSD AND GPL-2.0-or-later",
+      "homepage": "https://tukaani.org/xz/",
+      "versions": {
+        "stable": "5.8.5",
+        "head": null,
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789"
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 1,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 0,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any",
+              "url": "https://ghcr.io/v2/homebrew/core/xz/blobs/sha256:39fe47cad9e769942d14213adb4a58823a6b71670563a2a4b3d1434f315e222f",
+              "sha256": "39fe47cad9e769942d14213adb4a58823a6b71670563a2a4b3d1434f315e222f"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [],
+      "dependencies": [],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/xz/5.8.3/sbom.spdx.json",
+          "version": "5.8.3",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1775309557,
+          "runtime_dependencies": [],
+          "installed_on_request": true
+        },
+        {
+          "sbom": "/opt/homebrew/Cellar/xz/5.8.4/sbom.spdx.json",
+          "version": "5.8.4",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1793734350,
+          "runtime_dependencies": [],
+          "installed_on_request": true
+        }
+      ],
+      "linked_keg": "5.8.4",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "77f68d31882f522b96964d0003441e793afbf6a5",
+      "ruby_source_path": "Formula/x/xz.rb",
+      "ruby_source_checksum": {
+        "sha256": "76ba4537e17a0cbbe1384b9dda877e59c60cbfaf0a50fc1951bccac9097040ae"
+      }
+    },
+    {
+      "name": "zstd",
+      "full_name": "zstd",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [
+        "pzstd"
+      ],
+      "versioned_formulae": [],
+      "desc": "Zstandard is a real-time compression algorithm",
+      "license": "(BSD-3-Clause OR GPL-2.0-only) AND BSD-2-Clause AND MIT",
+      "homepage": "https://meta.github.io/zstd/",
+      "versions": {
+        "stable": "1.6.0",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://github.com/meta/zstd/archive/refs/tags/v1.6.0.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "289bb207935e5b4f241239f9832e665fa6b9636c3f87f479e125371e13842b8e"
+        },
+        "head": {
+          "url": "https://github.com/meta/zstd.git",
+          "branch": "dev",
+          "using": null
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 0,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any",
+              "url": "https://ghcr.io/v2/homebrew/core/zstd/blobs/sha256:78df508100eba34ed911f4e3ced121d5d001f1a340ae800f38f2325df56bfe2a",
+              "sha256": "78df508100eba34ed911f4e3ced121d5d001f1a340ae800f38f2325df56bfe2a"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [
+        "cmake"
+      ],
+      "dependencies": [
+        "lz4",
+        "xz"
+      ],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/zstd/1.5.7_1/sbom.spdx.json",
+          "version": "1.5.7_1",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1774013065,
+          "runtime_dependencies": [
+            {
+              "full_name": "lz4",
+              "version": "1.10.0",
+              "revision": 0,
+              "bottle_rebuild": 1,
+              "pkg_version": "1.10.0",
+              "declared_directly": true
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.2",
+              "revision": 0,
+              "bottle_rebuild": 0,
+              "pkg_version": "5.8.2",
+              "declared_directly": true
+            }
+          ],
+          "installed_on_request": false
+        }
+      ],
+      "linked_keg": "1.5.7_1",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "77f68d31882f522b96964d0003441e793afbf6a5",
+      "ruby_source_path": "Formula/z/zstd.rb",
+      "ruby_source_checksum": {
+        "sha256": "428ad5db144f1ab51b39eca7e2d79180957644af5ddbfd8f882b2b8e47367c60"
+      }
+    },
+    {
+      "name": "ferry",
+      "full_name": "example/tools/ferry",
+      "tap": "example/tools",
+      "dependencies": [
+        "example/tools/dock",
+        "lz4"
+      ],
+      "outdated": true,
+      "pinned": false
+    },
+    {
+      "name": "dock",
+      "full_name": "example/tools/dock",
+      "tap": "example/tools",
+      "dependencies": [],
+      "outdated": true,
+      "pinned": false
+    }
+  ],
+  "casks": [
+    {
+      "token": "gstreamer-runtime",
+      "full_token": "gstreamer-runtime",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "GStreamer runtime package"
+      ],
+      "desc": "Open Source Multimedia Framework",
+      "homepage": "https://gstreamer.freedesktop.org/",
+      "url": "https://gstreamer.freedesktop.org/data/pkg/osx/1.28.6/gstreamer-1.0-1.28.6-universal.pkg",
+      "url_specs": {},
+      "version": "1.28.6",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": "1.26.9",
+      "installed_time": 1766848733,
+      "bundle_version": null,
+      "bundle_short_version": null,
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "a8eb366c59b7e9e5dc049848fed6bcd203a8878aa7517c051639fda78797c6ad",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "pkgutil": [
+                "org.freedesktop.gstreamer.darwin.base-crypto",
+                "org.freedesktop.gstreamer.darwin.base-system-1.0",
+                "org.freedesktop.gstreamer.darwin.GStreamer",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-analytics",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-capture",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-codecs",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-codecs-gpl",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-codecs-gpl-restricted",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-codecs-restricted",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-core",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-devtools",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-dvd",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-dvd-gpl",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-editing",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-effects",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-encoding",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-gtk",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-libav",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-net",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-net-restricted",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-playback",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-python",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-qt5",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-system",
+                "org.freedesktop.gstreamer.darwin.gstreamer-1.0-visualizers"
+              ]
+            }
+          ]
+        },
+        {
+          "pkg": [
+            "gstreamer-1.0-1.28.6-universal.pkg"
+          ]
+        },
+        {
+          "zap": [
+            {
+              "trash": "/Library/Frameworks/GStreamer.framework"
+            }
+          ]
+        }
+      ],
+      "caveats": "This cask installs the GStreamer.framework runtime tools into /Library/Frameworks/\n\nTo install the GStreamer.framework development tools also, run:\n  brew install --cask gstreamer-development\n",
+      "caveats_rosetta": null,
+      "depends_on": {
+        "macos": {}
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": null,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": true,
+      "disable_date": "2026-09-01",
+      "disable_reason": "fails_gatekeeper_check",
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": {
+        "date": "2026-09-01",
+        "because": "fails_gatekeeper_check",
+        "replacement_formula": null,
+        "replacement_cask": null
+      },
+      "tap_git_head": "9b3b7926504b2df8650c49b17fc13f104ecb535c",
+      "languages": [],
+      "ruby_source_path": "Casks/g/gstreamer-runtime.rb",
+      "ruby_source_checksum": {
+        "sha256": "dc3b59eca67e8c1b3ae334a98c65a05512714a9038cbfa45027b676a12d8e5c9"
+      }
+    },
+    {
+      "token": "wine-stable",
+      "full_token": "wine-stable",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "WineHQ-stable"
+      ],
+      "desc": "Compatibility layer to run Windows applications",
+      "homepage": "https://wiki.winehq.org/MacOS",
+      "url": "https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-osx64.tar.xz",
+      "url_specs": {},
+      "version": "11.0_1",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": "10.0_3",
+      "installed_time": 1756634864,
+      "bundle_version": "10.0_3",
+      "bundle_short_version": "10.0_3",
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388",
+      "artifacts": [
+        {
+          "app": [
+            "Wine Stable.app"
+          ],
+          "target": "/Applications/Wine Stable.app"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/start/bin/appdb"
+          ],
+          "target": "/opt/homebrew/bin/appdb"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/start/bin/winehelp"
+          ],
+          "target": "/opt/homebrew/bin/winehelp"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/msidb"
+          ],
+          "target": "/opt/homebrew/bin/msidb"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/msiexec"
+          ],
+          "target": "/opt/homebrew/bin/msiexec"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/notepad"
+          ],
+          "target": "/opt/homebrew/bin/notepad"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/regedit"
+          ],
+          "target": "/opt/homebrew/bin/regedit"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/regsvr32"
+          ],
+          "target": "/opt/homebrew/bin/regsvr32"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/wine"
+          ],
+          "target": "/opt/homebrew/bin/wine"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/wineconsole"
+          ],
+          "target": "/opt/homebrew/bin/wineconsole"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/winedbg"
+          ],
+          "target": "/opt/homebrew/bin/winedbg"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/winefile"
+          ],
+          "target": "/opt/homebrew/bin/winefile"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/winemine"
+          ],
+          "target": "/opt/homebrew/bin/winemine"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/winepath"
+          ],
+          "target": "/opt/homebrew/bin/winepath"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/wineserver"
+          ],
+          "target": "/opt/homebrew/bin/wineserver"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/wineboot"
+          ],
+          "target": "/opt/homebrew/bin/wineboot"
+        },
+        {
+          "binary": [
+            "/Applications/Wine Stable.app/Contents/Resources/wine/bin/winecfg"
+          ],
+          "target": "/opt/homebrew/bin/winecfg"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/.local/share/applications/wine*",
+                "~/.local/share/icons/hicolor/**/application-x-wine*",
+                "~/.local/share/mime/application/x-wine*",
+                "~/.local/share/mime/packages/x-wine*",
+                "~/.wine",
+                "~/.wine32",
+                "~/Library/Saved Application State/org.winehq.wine-stable.wine.savedState"
+              ],
+              "rmdir": [
+                "~/.local/share/applications",
+                "~/.local/share/icons",
+                "~/.local/share/mime"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": true,
+      "depends_on": {
+        "cask": [
+          "gstreamer-runtime"
+        ],
+        "macos": {}
+      },
+      "conflicts_with": {
+        "cask": [
+          "wine@devel",
+          "wine@staging"
+        ]
+      },
+      "container": null,
+      "rename": [],
+      "auto_updates": null,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": true,
+      "disable_date": "2026-09-01",
+      "disable_reason": "fails_gatekeeper_check",
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": {
+        "date": "2026-09-01",
+        "because": "fails_gatekeeper_check",
+        "replacement_formula": null,
+        "replacement_cask": null
+      },
+      "tap_git_head": "9b3b7926504b2df8650c49b17fc13f104ecb535c",
+      "languages": [],
+      "ruby_source_path": "Casks/w/wine-stable.rb",
+      "ruby_source_checksum": {
+        "sha256": "e5bbfb1c2795b7964a0959fba6db79a915412bd7970975dc2c7c4ee387ae5ca8"
+      }
+    },
+    {
+      "token": "example-viewer",
+      "full_token": "example-viewer",
+      "depends_on": {
+        "formula": [
+          "xz"
+        ],
+        "macos": {
+          ">=": [
+            "13"
+          ]
+        }
+      },
+      "outdated": true
+    }
+  ]
+}

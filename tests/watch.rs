@@ -17,8 +17,9 @@
 //! no timeout, until the second arrives: anything the filter wrongly passed
 //! arrives before it.
 
+use brew_manager::relations::Relations;
 use brew_manager::watch::{self, Change, Follower, Watch};
-use brew_manager::worker::{Input, Outcome};
+use brew_manager::worker::{Found, Input, Outcome};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -144,7 +145,10 @@ fn checked(brew: Option<PathBuf>) -> Outcome {
     Outcome {
         config: None,
         brew,
-        result: Ok(Vec::new()),
+        result: Ok(Found {
+            packages: Vec::new(),
+            relations: Ok(Relations::default()),
+        }),
     }
 }
 

@@ -19,5 +19,6 @@ pub mod relations;
 pub mod schedule;
 pub mod status;
 pub mod sys;
+pub mod upgrade;
 pub mod watch;
 pub mod worker;

@@ -9,15 +9,41 @@
 # =============================================================================
 #
 # A stand-in for Homebrew's brew in brew-manager's tests. It changes nothing.
-# It accepts only `outdated --json=v2` and `info --json=v2 --installed` (else
-# it exits 64). For either:
+# It accepts only these (else it exits 64):
 #
-#   FAKE_BREW_LOG          appends its arguments, one line per run, to this file
+#   outdated --json=v2
+#   info --json=v2 --installed
+#   upgrade --dry-run --formula|--cask NAME...
+#   upgrade --yes --formula|--cask NAME...
+#
+# where no NAME starts with `-`. For any run:
+#
+#   FAKE_BREW_LOG          appends its arguments, one line per run, to this
+#                          file; an upgrade's line adds " |" and its
+#                          SUDO_ASKPASS, HOMEBREW_NO_AUTO_UPDATE and
+#                          HOMEBREW_NO_ENV_HINTS as NAME=VALUE, VALUE `-` for
+#                          unset, and a refused run's is "refused: ARGS"
 #
 # For `info --json=v2 --installed`:
 #
 #   FAKE_BREW_INFO_JSON    prints this file on stdout
 #   FAKE_BREW_INFO_EXIT    exits with this status (default 0)
+#
+# For `upgrade --dry-run`, which prints "Would upgrade --formula NAME..." (or
+# --cask) on stdout:
+#
+#   FAKE_BREW_DRY_RUN_EXIT exits with this status (default 0), having written
+#                          "Error: the dry-run failed" on stderr if it is not 0
+#
+# For `upgrade --yes`, which writes "==> Upgrading --formula NAME..." (or
+# --cask) on stdout, "Warning: a stand-in upgrades nothing" on stderr, then
+# "==> Upgraded --formula" (or --cask) on stdout:
+#
+#   FAKE_BREW_FAIL         names a kind, `--formula` or `--cask`: its run then
+#                          writes "Error: the upgrade failed" on stderr and
+#                          exits 1
+#   FAKE_BREW_UPGRADE_BLOCK
+#                          as FAKE_BREW_BLOCK below, in place of the output
 #
 # For `outdated --json=v2`:
 #
@@ -40,33 +66,24 @@
 #   FAKE_BREW_ESCAPE       with FAKE_BREW_BLOCK, starts the child in a process
 #                          group of its own, out of reach of signals to brew's
 
-case "$*" in
-  "outdated --json=v2" | "info --json=v2 --installed") ;;
-  *)
-    echo "fake-brew: unexpected arguments: $*" >&2
-    if [ -n "$FAKE_BREW_BLOCK" ]; then
-      echo "unexpected arguments: $*" > "$FAKE_BREW_BLOCK"
-    fi
-    exit 64
-    ;;
-esac
-
-if [ -n "$FAKE_BREW_LOG" ]; then
-  echo "$*" >> "$FAKE_BREW_LOG"
-fi
-
-if [ "$1" = info ]; then
-  if [ -n "$FAKE_BREW_INFO_JSON" ]; then
-    cat "$FAKE_BREW_INFO_JSON"
+# Says why the arguments are refused, also to the log as "refused: ARGS" and
+# to any FIFO a test is reading, and exits 64.
+refuse() {
+  echo "fake-brew: unexpected arguments: $*" >&2
+  if [ -n "$FAKE_BREW_LOG" ]; then
+    echo "refused: $*" >> "$FAKE_BREW_LOG"
   fi
-  exit "${FAKE_BREW_INFO_EXIT:-0}"
-fi
+  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_UPGRADE_BLOCK"; do
+    if [ -n "$fifo" ]; then
+      echo "unexpected arguments: $*" > "$fifo"
+    fi
+  done
+  exit 64
+}
 
-if [ -n "$FAKE_BREW_TTY" ]; then
-  /bin/ps -o tty= -p $$ > "$FAKE_BREW_TTY"
-fi
-
-if [ -n "$FAKE_BREW_BLOCK" ]; then
+# Blocks until signalled, as FAKE_BREW_BLOCK says, writing the pids to the
+# FIFO $1.
+block() {
   if [ -n "$FAKE_BREW_IGNORE_TERM" ]; then
     trap '' TERM
   fi
@@ -78,9 +95,72 @@ if [ -n "$FAKE_BREW_BLOCK" ]; then
   set +m
   # A child started with `&` ignores SIGINT, so it is ended here.
   trap 'echo Interrupted; kill "$child" 2>/dev/null; exit 130' INT
-  echo "$$ $child" > "$FAKE_BREW_BLOCK"
+  echo "$$ $child" > "$1"
   wait
   exit 0
+}
+
+if [ $# -eq 2 ] && [ "$1" = outdated ] && [ "$2" = --json=v2 ]; then
+  command=outdated
+elif [ $# -eq 3 ] && [ "$1" = info ] && [ "$2" = --json=v2 ] && [ "$3" = --installed ]; then
+  command=info
+elif [ $# -ge 4 ] && [ "$1" = upgrade ] && { [ "$2" = --dry-run ] || [ "$2" = --yes ]; } &&
+  { [ "$3" = --formula ] || [ "$3" = --cask ]; }; then
+  command=${2#--}
+else
+  refuse "$@"
+fi
+
+if [ "$1" = upgrade ]; then
+  kind=$3
+  shift 3
+  for name in "$@"; do
+    case "$name" in
+      -*) refuse upgrade "--$command" "$kind" "$@" ;;
+    esac
+  done
+  if [ -n "$FAKE_BREW_LOG" ]; then
+    echo "upgrade --$command $kind $* | SUDO_ASKPASS=${SUDO_ASKPASS--}" \
+      "HOMEBREW_NO_AUTO_UPDATE=${HOMEBREW_NO_AUTO_UPDATE--}" \
+      "HOMEBREW_NO_ENV_HINTS=${HOMEBREW_NO_ENV_HINTS--}" >> "$FAKE_BREW_LOG"
+  fi
+  if [ "$command" = dry-run ]; then
+    echo "Would upgrade $kind $*"
+    if [ "${FAKE_BREW_DRY_RUN_EXIT:-0}" != 0 ]; then
+      echo "Error: the dry-run failed" >&2
+    fi
+    exit "${FAKE_BREW_DRY_RUN_EXIT:-0}"
+  fi
+  if [ -n "$FAKE_BREW_UPGRADE_BLOCK" ]; then
+    block "$FAKE_BREW_UPGRADE_BLOCK"
+  fi
+  echo "==> Upgrading $kind $*"
+  echo "Warning: a stand-in upgrades nothing" >&2
+  if [ "$FAKE_BREW_FAIL" = "$kind" ]; then
+    echo "Error: the upgrade failed" >&2
+    exit 1
+  fi
+  echo "==> Upgraded $kind"
+  exit 0
+fi
+
+if [ -n "$FAKE_BREW_LOG" ]; then
+  echo "$*" >> "$FAKE_BREW_LOG"
+fi
+
+if [ "$command" = info ]; then
+  if [ -n "$FAKE_BREW_INFO_JSON" ]; then
+    cat "$FAKE_BREW_INFO_JSON"
+  fi
+  exit "${FAKE_BREW_INFO_EXIT:-0}"
+fi
+
+if [ -n "$FAKE_BREW_TTY" ]; then
+  /bin/ps -o tty= -p $$ > "$FAKE_BREW_TTY"
+fi
+
+if [ -n "$FAKE_BREW_BLOCK" ]; then
+  block "$FAKE_BREW_BLOCK"
 fi
 
 if [ -n "$FAKE_BREW_JSON" ]; then

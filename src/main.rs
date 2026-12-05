@@ -153,6 +153,7 @@ fn main() -> ExitCode {
                 brew_override: paths.brew,
                 timeouts: Timeouts::DEFAULT,
                 clock: worker::Clock::Wall,
+                askpass: None,
             });
             ExitCode::SUCCESS
         }

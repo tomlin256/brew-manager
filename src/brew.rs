@@ -255,6 +255,14 @@ impl Timeouts {
         after_term: Duration::from_secs(10),
         after_kill: Duration::from_secs(10),
     };
+
+    /// No time limit, for an upgrade, which takes as long as its downloads:
+    /// a deadline past the end of [`Instant`]'s range is no deadline.
+    pub const NONE: Self = Self {
+        run: Duration::MAX,
+        after_term: Duration::MAX,
+        after_kill: Duration::MAX,
+    };
 }
 
 /// Why brew's process group was signalled.
@@ -1045,6 +1053,11 @@ mod tests {
                 .starts_with("brew printed output that does not parse: missing field `casks`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn no_time_limit_gives_no_deadline() {
+        assert_eq!(Instant::now().checked_add(Timeouts::NONE.run), None);
     }
 
     #[test]

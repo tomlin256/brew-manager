@@ -341,6 +341,7 @@ mod tests {
             }),
             failure: None,
             running: false,
+            upgrading: false,
         }
     }
 

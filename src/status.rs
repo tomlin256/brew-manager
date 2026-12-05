@@ -8,7 +8,7 @@
 // =============================================================================
 
 //! What the menu shows: the last good result, the last failure, and whether
-//! a check is running.
+//! a check or an upgrade is running.
 
 use crate::brew::Package;
 use crate::relations::Relations;
@@ -36,6 +36,8 @@ pub struct Status {
     pub failure: Option<String>,
     /// Whether a check is running.
     pub running: bool,
+    /// Whether an upgrade is running.
+    pub upgrading: bool,
 }
 
 impl Status {

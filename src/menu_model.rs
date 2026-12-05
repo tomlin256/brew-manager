@@ -12,11 +12,14 @@
 //!
 //! ```text
 //! 76 updates available
-//! Checked 10:31                    "Checking…" while a check runs
+//! Checked 10:31                    "Checking…" while a check runs,
+//!                                  "Upgrading…" while an upgrade runs
 //! ──────────────
 //! Formulae (73)                ▸   ada-url 4.0.0_1 → 4.1.1_1, …
 //! Casks (3)                    ▸   claude 1.9659.2 → 18.35363.2, …
 //! ──────────────
+//! Upgrade…                    ⌘U   enabled while an unpinned package is
+//!                                  outdated or an upgrade runs
 //! Check Now                   ⌘R
 //! Quit Brew Manager           ⌘Q
 //! ```
@@ -51,6 +54,8 @@ pub struct Icon {
 /// What choosing a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Opens the upgrade window.
+    Upgrade,
     CheckNow,
     Quit,
 }
@@ -162,6 +167,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat) -> Vec<E
     }
     let checked = |good_at: SystemTime| time.format(good_at, time.is_earlier_day(good_at, now));
     match (&status.last_good, status.running) {
+        _ if status.upgrading => info("Upgrading…"),
         (_, true) if status.last_good.is_some() || status.failure.is_some() => info("Checking…"),
         (Some(good), false) if status.failure.is_some() => {
             info(&format!("Last good check {}", checked(good.at)));
@@ -190,6 +196,9 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat) -> Vec<E
             entries.push(Entry::Separator);
         }
     }
+    let mut upgrade = Item::action("Upgrade…", Action::Upgrade, 'u');
+    upgrade.enabled = status.upgrading || status.upgradable().next().is_some();
+    entries.push(Entry::Item(upgrade));
     entries.push(Entry::Item(Item::action(
         "Check Now",
         Action::CheckNow,
@@ -444,6 +453,7 @@ mod tests {
                 "Formulae (2)",
                 "Casks (1)",
                 "---",
+                "Upgrade…",
                 "Check Now",
                 "Quit Brew Manager",
             ]
@@ -501,6 +511,7 @@ mod tests {
                 "Up to date",
                 "Checked 10:31",
                 "---",
+                "Upgrade…",
                 "Check Now",
                 "Quit Brew Manager"
             ]
@@ -522,7 +533,13 @@ mod tests {
         };
         assert_eq!(
             titles(&menu(&first)),
-            ["Checking…", "---", "Check Now", "Quit Brew Manager"]
+            [
+                "Checking…",
+                "---",
+                "Upgrade…",
+                "Check Now",
+                "Quit Brew Manager"
+            ]
         );
         let again = Status {
             running: true,
@@ -550,6 +567,7 @@ mod tests {
                 "Formulae (2)",
                 "Casks (1)",
                 "---",
+                "Upgrade…",
                 "Check Now",
                 "Quit Brew Manager",
             ]
@@ -567,6 +585,7 @@ mod tests {
             [
                 "Check failed: timed out after 5 min",
                 "---",
+                "Upgrade…",
                 "Check Now",
                 "Quit Brew Manager"
             ]
@@ -593,6 +612,41 @@ mod tests {
         assert_eq!(
             (quit.action, quit.key, quit.enabled),
             (Some(Action::Quit), Some('q'), true)
+        );
+    }
+
+    #[test]
+    fn upgrade_is_enabled_while_an_unpinned_package_is_outdated_or_an_upgrade_runs() {
+        let upgrade = |status: &Status| {
+            let entries = menu(status);
+            let upgrade = item(&entries, "Upgrade…");
+            assert_eq!(
+                (upgrade.action, upgrade.key),
+                (Some(Action::Upgrade), Some('u'))
+            );
+            upgrade.enabled
+        };
+        assert!(upgrade(&good(mixed(), at(10, 31))));
+        let pinned = vec![package("wget", Kind::Formula, "1", "2", true)];
+        assert!(!upgrade(&good(pinned, at(10, 31))));
+        assert!(!upgrade(&good(vec![], at(10, 31))));
+        assert!(!upgrade(&Status::default()), "before any check");
+        let upgrading = Status {
+            upgrading: true,
+            ..good(vec![], at(10, 31))
+        };
+        assert!(upgrade(&upgrading), "the window shows the upgrade");
+    }
+
+    #[test]
+    fn upgrading_shows_while_an_upgrade_runs() {
+        let status = Status {
+            upgrading: true,
+            ..good(mixed(), at(10, 31))
+        };
+        assert_eq!(
+            titles(&menu(&status))[..2],
+            ["2 updates available", "Upgrading…"]
         );
     }
 

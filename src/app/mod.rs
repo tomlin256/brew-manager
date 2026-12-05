@@ -14,14 +14,18 @@
 //! `unsafe` block says why it is sound in a `// SAFETY:` comment.
 //!
 //! AppKit objects live on the main thread. The worker thread hands each new
-//! [`Status`] to the main queue, where the icon and the menu are drawn again.
+//! [`Status`] to the main queue, where the icon, the menu and the upgrade
+//! window are drawn again, and hands over a plan, an upgrade's output and
+//! its end the same way.
 
 pub mod menu;
 pub mod notifications;
 pub mod time;
+pub mod window;
 
 use crate::menu_model;
 use crate::status::Status;
+use crate::upgrade::{Plan, Upgraded};
 use crate::watch::Follower;
 use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
 use dispatch2::DispatchQueue;
@@ -43,6 +47,7 @@ struct Ui {
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     target: Retained<menu::Target>,
+    upgrades: window::Upgrades,
     time: LocalTime,
 }
 
@@ -59,13 +64,28 @@ impl Ui {
         }
         let entries = menu_model::entries(status, SystemTime::now(), &self.time);
         menu::render(&self.menu, &entries, &self.target, mtm);
+        self.upgrades.set_status(status);
     }
 }
 
+/// Runs `work` on the main queue with the app's AppKit objects, once they
+/// exist.
+fn on_main(work: impl FnOnce(&Ui, MainThreadMarker) + Send + 'static) {
+    DispatchQueue::main().exec_async(move || {
+        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        UI.with(|ui| {
+            if let Some(ui) = ui.get() {
+                work(ui, mtm);
+            }
+        });
+    });
+}
+
 /// What the app does with the worker's news, on the worker thread: it hands
-/// each status to the main queue to be drawn, asks macOS whether it may post
-/// as each check starts, posts the worker's alerts, and after each check
-/// watches Homebrew at the brew the check ran.
+/// each status to the main queue to be drawn, and each plan, line of an
+/// upgrade's output and upgrade's end to the upgrade window there; asks
+/// macOS whether it may post as each check starts, posts the worker's
+/// alerts, and after each check watches Homebrew at the brew the check ran.
 struct AppObserver {
     follower: Follower,
     /// `None` when the app runs without its bundle.
@@ -81,14 +101,22 @@ impl Observer for AppObserver {
             notifier.ask();
         }
         let status = status.clone();
-        DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-            UI.with(|ui| {
-                if let Some(ui) = ui.get() {
-                    ui.render(&status, mtm);
-                }
-            });
-        });
+        on_main(move |ui, mtm| ui.render(&status, mtm));
+    }
+
+    fn planned(&mut self, plan: &Plan) {
+        let plan = plan.clone();
+        on_main(move |ui, _| ui.upgrades.planned(&plan));
+    }
+
+    fn upgrade_output(&mut self, line: &str) {
+        let line = line.to_owned();
+        on_main(move |ui, _| ui.upgrades.upgrade_output(&line));
+    }
+
+    fn upgraded(&mut self, upgraded: &Upgraded) {
+        let upgraded = upgraded.clone();
+        on_main(move |ui, _| ui.upgrades.upgraded(&upgraded));
     }
 
     fn checked(&mut self, outcome: &Outcome) {
@@ -139,7 +167,14 @@ pub fn run(settings: Settings) {
         notifier,
     };
     let worker = Worker::spawn(settings, receiver, observer);
-    let target = menu::Target::new(mtm, inputs, worker.canceller());
+    let upgrades = window::Upgrades::new(
+        mtm,
+        inputs.clone(),
+        worker.canceller(),
+        window::Sheets::Show,
+        move || NSApplication::sharedApplication(mtm).terminate(None),
+    );
+    let target = menu::Target::new(mtm, inputs, upgrades.clone());
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
         button.setImagePosition(NSCellImagePosition::ImageLeft);
@@ -150,6 +185,7 @@ pub fn run(settings: Settings) {
         item,
         menu,
         target,
+        upgrades,
         time: LocalTime::new(),
     };
     ui.render(&Status::default(), mtm);

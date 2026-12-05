@@ -51,3 +51,7 @@ tempfile = "3.27.0"
 [[test]]
 name = "appkit_menu"
 harness = false
+
+[[test]]
+name = "appkit_window"
+harness = false

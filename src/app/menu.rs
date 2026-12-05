@@ -8,24 +8,25 @@
 // =============================================================================
 
 //! AppKit objects for the menu model: `NSMenu` items from its entries, SF
-//! Symbol images, and the target that Check Now and Quit send their actions
-//! to.
+//! Symbol images, and the target that Upgrade…, Check Now and Quit send
+//! their actions to.
 
+use crate::app::window::Upgrades;
 use crate::menu_model::{Action, Entry};
-use crate::worker::{Canceller, Input};
+use crate::worker::Input;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSImage, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSImage, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSString, ns_string};
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
-/// What the menu's target needs: where Check Now goes, and how Quit stops a
-/// running check.
+/// What the menu's target needs: where Check Now goes, and the upgrade
+/// window, which Upgrade… shows and which Quit goes through.
 pub struct TargetIvars {
     inputs: Sender<Input>,
-    canceller: Canceller,
+    upgrades: Upgrades,
 }
 
 define_class!(
@@ -48,12 +49,18 @@ define_class!(
             let _ = self.ivars().inputs.send(Input::CheckNow(SystemTime::now()));
         }
 
+        // SAFETY: `-(void)upgrade:(id)sender`, the signature of a menu
+        // item's action.
+        #[unsafe(method(upgrade:))]
+        fn upgrade(&self, _sender: Option<&AnyObject>) {
+            self.ivars().upgrades.show();
+        }
+
         // SAFETY: `-(void)quit:(id)sender`, the signature of a menu item's
         // action.
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
-            self.ivars().canceller.cancel();
-            NSApplication::sharedApplication(self.mtm()).terminate(None);
+            self.ivars().upgrades.quit();
         }
     }
 
@@ -61,14 +68,11 @@ define_class!(
 );
 
 impl Target {
-    /// A target that sends Check Now to `inputs` and, on Quit, stops the
-    /// running check through `canceller` before the app terminates.
-    pub fn new(
-        mtm: MainThreadMarker,
-        inputs: Sender<Input>,
-        canceller: Canceller,
-    ) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TargetIvars { inputs, canceller });
+    /// A target that sends Check Now to `inputs`, shows `upgrades` on
+    /// Upgrade…, and quits through it, which asks first while an upgrade
+    /// runs.
+    pub fn new(mtm: MainThreadMarker, inputs: Sender<Input>, upgrades: Upgrades) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TargetIvars { inputs, upgrades });
         // SAFETY: NSObject's `init` is its designated initializer, and the
         // ivars are set.
         unsafe { msg_send![super(this), init] }
@@ -78,6 +82,7 @@ impl Target {
 /// The selector an item with `action` sends to its target.
 pub fn selector(action: Action) -> Sel {
     match action {
+        Action::Upgrade => sel!(upgrade:),
         Action::CheckNow => sel!(checkNow:),
         Action::Quit => sel!(quit:),
     }

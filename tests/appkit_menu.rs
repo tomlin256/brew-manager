@@ -14,15 +14,18 @@
 
 use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
+use brew_manager::app::window::{Sheets, Upgrades};
 use brew_manager::brew::{Kind, Package};
 use brew_manager::menu_model::{self, Entry, TimeFormat};
 use brew_manager::relations::Relations;
 use brew_manager::status::{GoodCheck, Status};
-use brew_manager::worker::Canceller;
+use brew_manager::worker::{Canceller, Input};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-use objc2_foundation::NSBundle;
+use objc2_foundation::{NSBundle, NSString};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
@@ -65,7 +68,14 @@ fn entries(packages: Vec<Package>) -> Vec<Entry> {
 
 fn target(mtm: MainThreadMarker) -> Retained<Target> {
     let (inputs, _receiver) = mpsc::channel();
-    Target::new(mtm, inputs, Canceller::default())
+    let upgrades = Upgrades::new(
+        mtm,
+        inputs.clone(),
+        Canceller::default(),
+        Sheets::Hold,
+        || {},
+    );
+    Target::new(mtm, inputs, upgrades)
 }
 
 fn items(menu: &NSMenu) -> Vec<Retained<NSMenuItem>> {
@@ -107,6 +117,7 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
             row("Formulae (2)", true, ""),
             row("Casks (1)", true, ""),
             separator,
+            row("Upgrade…", true, "u"),
             row("Check Now", true, "r"),
             row("Quit Brew Manager", true, "q"),
         ]
@@ -129,7 +140,7 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
     let casks = items[4].submenu().expect("Casks has a submenu");
     assert_eq!(casks.numberOfItems(), 1);
 
-    for (index, selector) in [(6, sel!(checkNow:)), (7, sel!(quit:))] {
+    for (index, selector) in [(6, sel!(upgrade:)), (7, sel!(checkNow:)), (8, sel!(quit:))] {
         assert_eq!(items[index].action(), Some(selector), "item {index}");
         assert!(
             items[index].target().is_some(),
@@ -170,10 +181,38 @@ fn a_shorter_model_leaves_no_stale_item(mtm: MainThreadMarker) {
             "Up to date",
             "Checked 10:31",
             "",
+            "Upgrade…",
             "Check Now",
             "Quit Brew Manager"
         ]
     );
+}
+
+fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
+    let (inputs, receiver) = mpsc::channel();
+    let quits = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&quits);
+    let upgrades = Upgrades::new(
+        mtm,
+        inputs.clone(),
+        Canceller::default(),
+        Sheets::Hold,
+        move || counted.set(counted.get() + 1),
+    );
+    let target = Target::new(mtm, inputs, upgrades);
+    let menu = NSMenu::new(mtm);
+    menu::render(
+        &menu,
+        &entries(vec![package("node", Kind::Formula, false)]),
+        &target,
+        mtm,
+    );
+    let index = |title: &str| menu.indexOfItemWithTitle(&NSString::from_str(title));
+    menu.performActionForItemAtIndex(index("Check Now"));
+    assert!(matches!(receiver.try_recv(), Ok(Input::CheckNow(_))));
+    assert_eq!(quits.get(), 0);
+    menu.performActionForItemAtIndex(index("Quit Brew Manager"));
+    assert_eq!(quits.get(), 1, "with no upgrade running, Quit quits");
 }
 
 fn each_symbol_resolves_to_a_template_image(_mtm: MainThreadMarker) {
@@ -199,11 +238,15 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 4] = [
+    let tests: [Test; 5] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
             a_shorter_model_leaves_no_stale_item,
+        ),
+        (
+            "check_now_reaches_the_worker_and_quit_the_window",
+            check_now_reaches_the_worker_and_quit_the_window,
         ),
         (
             "each_symbol_resolves_to_a_template_image",

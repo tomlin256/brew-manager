@@ -18,6 +18,7 @@
 use plist::{Dictionary, Value};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -86,6 +87,8 @@ pub fn parse(args: &[String]) -> Result<Task, String> {
 /// Where the tasks read and write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
+    /// The workspace's folder, which holds `resources/`.
+    pub workspace: PathBuf,
     /// The workspace's target folder.
     pub target: PathBuf,
     /// The user's home folder.
@@ -122,7 +125,11 @@ impl Paths {
                 ));
             }
         }
-        Ok(Self { target, home })
+        Ok(Self {
+            workspace: workspace.to_path_buf(),
+            target,
+            home,
+        })
     }
 
     /// The paths from the environment `cargo xtask` runs in.
@@ -143,6 +150,11 @@ impl Paths {
     /// The release binary that `bundle` builds.
     pub fn release_binary(&self) -> PathBuf {
         self.target.join("release").join(EXECUTABLE)
+    }
+
+    /// The sudo helper that `bundle` puts in the app.
+    pub fn askpass(&self) -> PathBuf {
+        self.workspace.join("resources/askpass")
     }
 
     /// The bundle that `bundle` assembles.
@@ -173,6 +185,11 @@ impl Paths {
 /// The binary inside the bundle at `app`.
 pub fn binary_in(app: &Path) -> PathBuf {
     app.join("Contents/MacOS").join(EXECUTABLE)
+}
+
+/// The sudo helper inside the bundle at `app`, where the app looks for it.
+pub fn askpass_in(app: &Path) -> PathBuf {
+    app.join("Contents/Resources/askpass")
 }
 
 /// The bundle's `Info.plist`.
@@ -239,6 +256,8 @@ pub enum Step {
     Copy { from: PathBuf, to: PathBuf },
     /// Write a file.
     Write { path: PathBuf, contents: Vec<u8> },
+    /// Set a file's permissions to `mode`, as `chmod` does.
+    SetMode { path: PathBuf, mode: u32 },
     /// Remove a file.
     RemoveFile(PathBuf),
     /// Remove a folder and everything in it.
@@ -276,6 +295,10 @@ impl Step {
             Self::CreateDir(path) => io(std::fs::create_dir_all(path)),
             Self::Copy { from, to } => io(std::fs::copy(from, to).map(drop)),
             Self::Write { path, contents } => io(std::fs::write(path, contents)),
+            Self::SetMode { path, mode } => io(std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(*mode),
+            )),
             Self::RemoveFile(path) => io(std::fs::remove_file(path)),
             Self::RemoveDir(path) => io(std::fs::remove_dir_all(path)),
             Self::Command { program, args } => {
@@ -313,6 +336,9 @@ impl fmt::Display for Step {
                 )
             }
             Self::Write { path, .. } => write!(f, "write {}", shown(path.as_os_str())),
+            Self::SetMode { path, mode } => {
+                write!(f, "chmod {mode:o} {}", shown(path.as_os_str()))
+            }
             Self::RemoveFile(path) => write!(f, "rm {}", shown(path.as_os_str())),
             Self::RemoveDir(path) => write!(f, "rm -r {}", shown(path.as_os_str())),
             Self::Command { program, args } => {
@@ -353,9 +379,10 @@ pub fn build_step(cargo: &Path) -> Step {
 }
 
 /// What `bundle` does once the binary is built: assemble the app around
-/// `binary` at `bundle` (replacing one that `exists` there), sign it ad hoc,
-/// and verify the signature.
-pub fn bundle_steps(binary: &Path, bundle: &Path, exists: bool) -> Vec<Step> {
+/// `binary` at `bundle` (replacing one that `exists` there), with the sudo
+/// helper `askpass` in its resources, mode 755, sign it ad hoc, and verify
+/// the signature, which covers the helper too.
+pub fn bundle_steps(binary: &Path, askpass: &Path, bundle: &Path, exists: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     if exists {
         steps.push(Step::RemoveDir(bundle.to_path_buf()));
@@ -368,6 +395,15 @@ pub fn bundle_steps(binary: &Path, bundle: &Path, exists: bool) -> Vec<Step> {
     steps.push(Step::Copy {
         from: binary.to_path_buf(),
         to: binary_in(bundle),
+    });
+    steps.push(Step::CreateDir(bundle.join("Contents/Resources")));
+    steps.push(Step::Copy {
+        from: askpass.to_path_buf(),
+        to: askpass_in(bundle),
+    });
+    steps.push(Step::SetMode {
+        path: askpass_in(bundle),
+        mode: 0o755,
     });
     let bundle = bundle.as_os_str();
     steps.push(Step::command(
@@ -563,6 +599,7 @@ mod tests {
 
     fn paths() -> Paths {
         Paths {
+            workspace: PathBuf::from("/w"),
             target: PathBuf::from("/w/target"),
             home: PathBuf::from("/Users/u"),
         }
@@ -630,6 +667,11 @@ mod tests {
         )
         .expect("paths");
         assert_eq!(paths.target, Path::new("/w/target"));
+        assert_eq!(paths.askpass(), Path::new("/w/resources/askpass"));
+        assert_eq!(
+            askpass_in(&paths.app()),
+            Path::new("/Users/u/Applications/Brew Manager.app/Contents/Resources/askpass")
+        );
         assert_eq!(
             paths.release_binary(),
             Path::new("/w/target/release/brew-manager")
@@ -775,7 +817,12 @@ mod tests {
     #[test]
     fn a_bundle_is_assembled_signed_and_verified() {
         let bundle = Path::new("/w/target/bundle/Brew Manager.app");
-        let steps = bundle_steps(Path::new("/w/target/release/brew-manager"), bundle, false);
+        let steps = bundle_steps(
+            Path::new("/w/target/release/brew-manager"),
+            Path::new("/w/resources/askpass"),
+            bundle,
+            false,
+        );
         assert_eq!(
             steps,
             [
@@ -787,6 +834,15 @@ mod tests {
                 Step::Copy {
                     from: PathBuf::from("/w/target/release/brew-manager"),
                     to: bundle.join("Contents/MacOS/brew-manager"),
+                },
+                Step::CreateDir(bundle.join("Contents/Resources")),
+                Step::Copy {
+                    from: PathBuf::from("/w/resources/askpass"),
+                    to: bundle.join("Contents/Resources/askpass"),
+                },
+                Step::SetMode {
+                    path: bundle.join("Contents/Resources/askpass"),
+                    mode: 0o755,
                 },
                 Step::command(
                     CODESIGN,
@@ -812,9 +868,12 @@ mod tests {
     #[test]
     fn a_new_bundle_replaces_the_old() {
         let bundle = Path::new("/w/target/bundle/Brew Manager.app");
-        let steps = bundle_steps(Path::new("/b"), bundle, true);
+        let steps = bundle_steps(Path::new("/b"), Path::new("/a"), bundle, true);
         assert_eq!(steps[0], Step::RemoveDir(bundle.to_path_buf()));
-        assert_eq!(steps[1..], bundle_steps(Path::new("/b"), bundle, false));
+        assert_eq!(
+            steps[1..],
+            bundle_steps(Path::new("/b"), Path::new("/a"), bundle, false)
+        );
     }
 
     #[test]
@@ -962,6 +1021,14 @@ mod tests {
             Step::CreateDir(PathBuf::from("/d")).to_string(),
             "mkdir -p /d"
         );
+        assert_eq!(
+            Step::SetMode {
+                path: PathBuf::from("/a b"),
+                mode: 0o755
+            }
+            .to_string(),
+            "chmod 755 '/a b'"
+        );
     }
 
     /// A probe that answers "loaded" `times` times, then "not loaded",
@@ -1090,6 +1157,21 @@ mod tests {
         ])
         .expect("the steps run");
         assert_eq!(std::fs::read(&copy).expect("the copy"), b"text");
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("the file")
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        for set in [0o755, 0o600] {
+            execute(&[Step::SetMode {
+                path: copy.clone(),
+                mode: set,
+            }])
+            .expect("the mode is set");
+            assert_eq!(mode(&copy), set, "{set:o}");
+        }
         execute(&[
             Step::RemoveFile(file.clone()),
             Step::RemoveDir(dir.path().join("a")),

@@ -8,9 +8,10 @@
 // =============================================================================
 
 //! Steps that run real programs: a bundle assembled in a temporary folder
-//! around a stand-in binary (this test's own), signed and verified by the
-//! real `codesign`.
+//! around a stand-in binary (this test's own) and the real sudo helper,
+//! signed and verified by the real `codesign`.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use xtask::{CODESIGN, Step};
@@ -43,6 +44,27 @@ fn stand_in() -> PathBuf {
     std::env::current_exe().expect("this test's binary")
 }
 
+/// The sudo helper in the workspace.
+fn askpass() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask/ is inside the workspace")
+        .join("resources/askpass")
+}
+
+/// The steps that assemble, sign and verify a bundle at `bundle`.
+fn steps(bundle: &Path, exists: bool) -> Vec<Step> {
+    xtask::bundle_steps(&stand_in(), &askpass(), bundle, exists)
+}
+
+/// The files of a signed bundle.
+const SIGNED: [&str; 4] = [
+    "Contents/Info.plist",
+    "Contents/MacOS/brew-manager",
+    "Contents/Resources/askpass",
+    "Contents/_CodeSignature/CodeResources",
+];
+
 /// Whatever `codesign -dv` says about `bundle` (it writes to stderr).
 fn described(bundle: &Path) -> String {
     let output = Command::new(CODESIGN)
@@ -55,10 +77,10 @@ fn described(bundle: &Path) -> String {
 }
 
 #[test]
-fn a_bundle_is_its_two_files_and_signed_ad_hoc() {
+fn a_bundle_is_its_three_files_and_signed_ad_hoc() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = bundle_in(dir.path());
-    let steps = xtask::bundle_steps(&stand_in(), &bundle, false);
+    let steps = steps(&bundle, false);
     let signing = steps
         .iter()
         .position(
@@ -67,22 +89,22 @@ fn a_bundle_is_its_two_files_and_signed_ad_hoc() {
         .expect("a codesign step");
 
     xtask::execute(&steps[..signing]).expect("the bundle is assembled");
+    assert_eq!(tree(&bundle), SIGNED[..3]);
+    let helper = xtask::askpass_in(&bundle);
     assert_eq!(
-        tree(&bundle),
-        ["Contents/Info.plist", "Contents/MacOS/brew-manager"]
+        std::fs::read(&helper).expect("the helper"),
+        std::fs::read(askpass()).expect("the workspace's helper")
     );
+    let mode = std::fs::metadata(&helper)
+        .expect("the helper")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o755, "{mode:o}");
 
-    // Signing seals Info.plist and the binary in CodeResources; the
-    // verification is the last step.
+    // Signing seals Info.plist, the helper and the binary in CodeResources;
+    // the verification is the last step.
     xtask::execute(&steps[signing..]).expect("codesign signs and verifies the bundle");
-    assert_eq!(
-        tree(&bundle),
-        [
-            "Contents/Info.plist",
-            "Contents/MacOS/brew-manager",
-            "Contents/_CodeSignature/CodeResources",
-        ]
-    );
+    assert_eq!(tree(&bundle), SIGNED);
     let description = described(&bundle);
     assert!(
         description.contains(&format!("Identifier={}\n", xtask::BUNDLE_ID)),
@@ -97,30 +119,28 @@ fn a_bundle_is_its_two_files_and_signed_ad_hoc() {
 fn a_second_bundle_replaces_the_first() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = bundle_in(dir.path());
-    xtask::execute(&xtask::bundle_steps(&stand_in(), &bundle, false)).expect("the first bundle");
+    xtask::execute(&steps(&bundle, false)).expect("the first bundle");
     std::fs::write(bundle.join("Contents/stale"), b"").expect("a stale file");
-    xtask::execute(&xtask::bundle_steps(&stand_in(), &bundle, true)).expect("the second bundle");
-    assert_eq!(
-        tree(&bundle),
-        [
-            "Contents/Info.plist",
-            "Contents/MacOS/brew-manager",
-            "Contents/_CodeSignature/CodeResources",
-        ]
-    );
+    xtask::execute(&steps(&bundle, true)).expect("the second bundle");
+    assert_eq!(tree(&bundle), SIGNED);
 }
 
 #[test]
 fn a_tampered_bundle_fails_verification() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let bundle = bundle_in(dir.path());
-    let steps = xtask::bundle_steps(&stand_in(), &bundle, false);
-    let (verify, sign) = steps.split_last().expect("steps");
-    xtask::execute(sign).expect("the bundle is signed");
-    std::fs::write(bundle.join("Contents/Info.plist"), b"tampered").expect("tamper");
-    let error = xtask::execute(std::slice::from_ref(verify)).expect_err("verification fails");
-    assert!(error.contains("--verify --strict"), "{error}");
-    assert!(error.ends_with("it ended with exit status: 1"), "{error}");
+    for file in ["Contents/Info.plist", "Contents/Resources/askpass"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bundle = bundle_in(dir.path());
+        let steps = steps(&bundle, false);
+        let (verify, sign) = steps.split_last().expect("steps");
+        xtask::execute(sign).expect("the bundle is signed");
+        std::fs::write(bundle.join(file), b"tampered").expect("tamper");
+        let error = xtask::execute(std::slice::from_ref(verify)).expect_err(file);
+        assert!(error.contains("--verify --strict"), "{file}: {error}");
+        assert!(
+            error.ends_with("it ended with exit status: 1"),
+            "{file}: {error}"
+        );
+    }
 }
 
 #[test]

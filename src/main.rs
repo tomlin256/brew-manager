@@ -12,7 +12,7 @@
 use brew_manager::app::time::LocalTime;
 use brew_manager::brew::Timeouts;
 use brew_manager::status::Status;
-use brew_manager::{app, config, menu_model, worker};
+use brew_manager::{app, config, menu_model, upgrade, worker};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -153,7 +153,9 @@ fn main() -> ExitCode {
                 brew_override: paths.brew,
                 timeouts: Timeouts::DEFAULT,
                 clock: worker::Clock::Wall,
-                askpass: None,
+                askpass: std::env::current_exe()
+                    .ok()
+                    .and_then(|binary| upgrade::askpass_beside(&binary)),
             });
             ExitCode::SUCCESS
         }

@@ -58,7 +58,12 @@ fn bundle(paths: &Paths) -> Result<(), String> {
     }
     let bundle = paths.bundle();
     let exists = bundle.symlink_metadata().is_ok();
-    xtask::execute(&xtask::bundle_steps(&binary, &bundle, exists))?;
+    xtask::execute(&xtask::bundle_steps(
+        &binary,
+        &paths.askpass(),
+        &bundle,
+        exists,
+    ))?;
     println!("Bundled {}", bundle.display());
     Ok(())
 }

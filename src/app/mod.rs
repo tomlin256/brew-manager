@@ -25,7 +25,7 @@ pub mod window;
 
 use crate::menu_model;
 use crate::status::Status;
-use crate::upgrade::{Plan, Upgraded};
+use crate::upgrade::{self, Plan, Upgraded};
 use crate::watch::Follower;
 use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
 use dispatch2::DispatchQueue;
@@ -161,6 +161,9 @@ pub fn run(settings: Settings) {
             worker::utc(SystemTime::now()),
             notifications::NO_BUNDLE
         );
+    }
+    if settings.askpass.is_none() {
+        eprintln!("{} {}", worker::utc(SystemTime::now()), upgrade::NO_ASKPASS);
     }
     let observer = AppObserver {
         follower: Follower::new(inputs.clone()),

@@ -8,13 +8,34 @@
 // =============================================================================
 
 //! Upgrades: which packages ([`Request`]), the `brew upgrade` runs that ask
-//! Homebrew what it would do and then do it ([`Batch`]), and what each said
-//! or how it ended ([`Plan`], [`Upgraded`]).
+//! Homebrew what it would do and then do it ([`Batch`]), what each said or
+//! how it ended ([`Plan`], [`Upgraded`]), and the helper that asks for a
+//! password when Homebrew runs sudo ([`askpass_beside`]).
 
 use crate::brew::Kind;
 use crate::relations::Key;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// What the log says when the app has no askpass helper.
+pub const NO_ASKPASS: &str = "sudo prompts are off: brew-manager is not running from its \
+                              bundle, which `cargo xtask install` installs, so an upgrade \
+                              that needs sudo fails";
+
+/// The askpass helper of the app bundle that `executable` is the binary of:
+/// `Contents/Resources/askpass`, beside the binary's `Contents/MacOS`, found
+/// by the binary's real path. None for a binary outside a bundle, such as
+/// one `cargo build` made, and when the bundle has no such file.
+pub fn askpass_beside(executable: &Path) -> Option<PathBuf> {
+    let executable = std::fs::canonicalize(executable).ok()?;
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    let askpass = contents.join("Resources/askpass");
+    askpass.is_file().then_some(askpass)
+}
 
 /// The packages an upgrade is for, formulae and casks apart, each kind in
 /// the order given. It is never empty, so no `brew upgrade` runs without
@@ -114,15 +135,17 @@ impl Batch<'_> {
     /// `<brew> upgrade --yes --formula|--cask <names>`, with
     /// `HOMEBREW_NO_AUTO_UPDATE=1`, so brew works from the package data the
     /// dry-run used, `HOMEBREW_NO_ENV_HINTS=1`, and `SUDO_ASKPASS` set to
-    /// `askpass` when there is one, for `sudo -A`.
+    /// `askpass` when there is one, for `sudo -A`. With none, `SUDO_ASKPASS`
+    /// is removed, so sudo runs no helper the app did not choose.
     pub fn upgrade_command(&self, brew: &Path, askpass: Option<&Path>) -> Command {
         let mut command = self.command(brew, "--yes");
         command
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
             .env("HOMEBREW_NO_ENV_HINTS", "1");
-        if let Some(askpass) = askpass {
-            command.env("SUDO_ASKPASS", askpass);
-        }
+        match askpass {
+            Some(askpass) => command.env("SUDO_ASKPASS", askpass),
+            None => command.env_remove("SUDO_ASKPASS"),
+        };
         command
     }
 
@@ -264,22 +287,90 @@ mod tests {
             [
                 (OsStr::new("HOMEBREW_NO_AUTO_UPDATE"), Some(OsStr::new("1"))),
                 (OsStr::new("HOMEBREW_NO_ENV_HINTS"), Some(OsStr::new("1"))),
-            ]
+                (OsStr::new("SUDO_ASKPASS"), None),
+            ],
+            "with no helper, any SUDO_ASKPASS the app has is removed"
         );
     }
 
     #[test]
-    fn sudo_askpass_is_set_only_when_given() {
+    fn sudo_askpass_is_the_helper_given() {
         let request = Request::new([cask("docker-desktop")]).expect("a request");
         let askpass = Path::new("/Applications/Brew Manager.app/Contents/Resources/askpass");
         let command = request.batches()[0]
             .upgrade_command(Path::new("/opt/homebrew/bin/brew"), Some(askpass));
-        assert!(
-            envs(&command).contains(&(OsStr::new("SUDO_ASKPASS"), Some(askpass.as_os_str()))),
-            "{:?}",
-            envs(&command)
+        assert_eq!(
+            envs(&command),
+            [
+                (OsStr::new("HOMEBREW_NO_AUTO_UPDATE"), Some(OsStr::new("1"))),
+                (OsStr::new("HOMEBREW_NO_ENV_HINTS"), Some(OsStr::new("1"))),
+                (OsStr::new("SUDO_ASKPASS"), Some(askpass.as_os_str())),
+            ]
         );
-        let names: Vec<_> = envs(&command).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names.len(), 3, "{names:?}");
+    }
+
+    /// An app bundle in `dir` holding a binary, and the askpass helper unless
+    /// `helper` is false: returns the binary.
+    fn bundle(dir: &Path, helper: bool) -> PathBuf {
+        let contents = dir.join("Brew Manager.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).expect("MacOS");
+        std::fs::create_dir_all(contents.join("Resources")).expect("Resources");
+        let binary = contents.join("MacOS/brew-manager");
+        std::fs::write(&binary, b"").expect("the binary");
+        if helper {
+            std::fs::write(contents.join("Resources/askpass"), b"").expect("the helper");
+        }
+        binary
+    }
+
+    fn real(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).expect("a real path")
+    }
+
+    #[test]
+    fn the_helper_is_found_in_the_binarys_bundle() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let binary = bundle(dir.path(), true);
+        let helper = real(
+            &dir.path()
+                .join("Brew Manager.app/Contents/Resources/askpass"),
+        );
+        assert_eq!(askpass_beside(&binary), Some(helper.clone()));
+
+        let link = dir.path().join("brew-manager");
+        std::os::unix::fs::symlink(&binary, &link).expect("a link to the binary");
+        assert_eq!(
+            askpass_beside(&link),
+            Some(helper),
+            "by the binary's real path"
+        );
+    }
+
+    #[test]
+    fn a_binary_outside_a_bundle_has_no_helper() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(askpass_beside(&bundle(dir.path(), false)), None);
+
+        let debug = dir.path().join("target/debug");
+        std::fs::create_dir_all(&debug).expect("target/debug");
+        std::fs::create_dir_all(dir.path().join("target/Resources")).expect("Resources");
+        std::fs::write(dir.path().join("target/Resources/askpass"), b"").expect("a file");
+        std::fs::write(debug.join("brew-manager"), b"").expect("a bare binary");
+        assert_eq!(
+            askpass_beside(&debug.join("brew-manager")),
+            None,
+            "not in Contents/MacOS"
+        );
+
+        let folder = tempfile::tempdir().expect("temp dir");
+        let binary = bundle(folder.path(), false);
+        std::fs::create_dir(
+            folder
+                .path()
+                .join("Brew Manager.app/Contents/Resources/askpass"),
+        )
+        .expect("a folder");
+        assert_eq!(askpass_beside(&binary), None, "a folder is no helper");
+        assert_eq!(askpass_beside(&dir.path().join("missing")), None);
     }
 }

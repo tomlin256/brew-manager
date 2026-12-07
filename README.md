@@ -1,6 +1,6 @@
 # Brew Manager
 
-A macOS menu bar app that tells you when Homebrew packages can be upgraded. It runs `brew outdated` on a schedule, shows a `!` beside its menu bar icon while any formula or cask is outdated, lists them in its menu, and posts a notification when packages become outdated. It never installs, upgrades or removes a package: upgrading stays a `brew upgrade` you run.
+A macOS menu bar app that tells you when Homebrew packages can be upgraded, and upgrades the ones you choose. It runs `brew outdated` on a schedule, shows a `!` beside its menu bar icon while any formula or cask is outdated, lists them in its menu, and posts a notification when packages become outdated. Its Upgrade window lists them as a tree, with what each needs and what uses it: tick packages, confirm what Homebrew says it would do, and it runs `brew upgrade` for them. It changes your install only then, and only through `brew upgrade`, which, as Homebrew does, can also upgrade packages the ticked ones need and packages that use them, install new dependencies, and remove old versions.
 
 ## What it shows
 
@@ -11,7 +11,21 @@ A macOS menu bar app that tells you when Homebrew packages can be upgraded. It r
 | Unpinned packages outdated | `shippingbox.fill` | `!` | 76 updates available |
 | Last check failed | `shippingbox` | `?` | Check failed: *reason* |
 
-Below the header come the time of the last good check and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Check Now (⌘R) checks at once; Quit Brew Manager (⌘Q) quits.
+Below the header come the time of the last good check ("Upgrading…" while an upgrade runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the Upgrade window, and is enabled while an unpinned package is outdated or an upgrade runs; Check Now (⌘R) checks at once; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade runs.
+
+## Upgrading
+
+The Upgrade window, Upgrade Homebrew Packages, lists the outdated formulae and casks, each with its installed and available versions and a tick box; a pinned package has none, as `brew upgrade` leaves it alone. Under a package, Needs lists the outdated packages it depends on, and Used by the outdated packages that depend on it. These are relations, not a forecast: Homebrew upgrades a dependency only when the installed one is older than the new version was built against. Select All ticks every unpinned package; Select None clears the ticks.
+
+Upgrade… in the window asks Homebrew what it would do for the ticked packages (`brew upgrade --dry-run`), and shows Homebrew's answer, as it printed it, in a confirmation with Upgrade and Cancel. Homebrew can bring along packages the ticked ones need and packages that use them, and an upgrade cannot be undone: read the list before you choose Upgrade.
+
+Upgrade runs `brew upgrade` for the ticked packages and shows its output as it comes, keeping the last 10,000 lines. Stop interrupts it as Control-C does in Terminal: what is upgraded stays upgraded, and Homebrew links again the version it was replacing. At the end the window reads "Upgrade finished", or a line for each `brew upgrade` that failed, then "Stopped" if Stop ended it, and a check runs at once, so the menu and the list show what is left; Done goes back to the list.
+
+Closing the window hides it, and an upgrade carries on; Upgrade… shows it again. Quit during an upgrade asks first: Stop and Quit stops the upgrade and quits once Homebrew has ended.
+
+### Passwords
+
+Some casks need an administrator's password to upgrade, Docker Desktop among them. Homebrew then runs `sudo`, which runs the app's helper, `Contents/Resources/askpass` in `Brew Manager.app`: a dialog titled Brew Manager asks for the password, and the helper hands what you type to `sudo`, so the app never sees it. Cancel fails that cask's upgrade. The bare binary (`cargo run`) has no helper: it logs that sudo prompts are off, and an upgrade that needs `sudo` fails.
 
 ## When it checks
 
@@ -19,11 +33,16 @@ Below the header come the time of the last good check and a Formulae and a Casks
 - 6 h after the last good check started (`check_interval_hours`), by the wall clock, so a check that fell due while the Mac slept runs within a minute of waking.
 - About 30 s after Homebrew installs, upgrades, removes or pins anything: it watches `Cellar`, `Caskroom` and `var/homebrew/pinned` under Homebrew's prefix.
 - On Check Now.
+- As soon as an upgrade from the Upgrade window ends.
 - After a failed check: 1 min later, then 2, 4 … min, up to the interval.
 
 ## What it runs
 
-`brew outdated --json=v2`, by absolute path: `brew_path` from the config, else `/opt/homebrew/bin/brew`, else `/usr/local/bin/brew`. It runs under Homebrew's own update rules, so a check refreshes Homebrew's package data when that is older than 450 s (about 4 MB to download), and once a day Homebrew updates itself. A check still running after 5 min is stopped and fails.
+`brew` by absolute path: `brew_path` from the config, else `/opt/homebrew/bin/brew`, else `/usr/local/bin/brew`. Each run has a session of its own and no terminal, and the app runs one at a time.
+
+- A check: `brew outdated --json=v2`, under Homebrew's own update rules, so it refreshes Homebrew's package data when that is older than 450 s (about 4 MB to download), and once a day Homebrew updates itself. When it finds outdated packages, it then runs `brew info --json=v2 --installed` for their dependencies; if that fails, the check keeps its packages, and the Upgrade window shows why in place of the dependencies. A check still running after 5 min is stopped and fails.
+- The confirmation: `brew upgrade --dry-run --formula <ticked formulae>`, then `brew upgrade --dry-run --cask <ticked casks>`, each only when something of its kind is ticked, under the same update rules and 5 min limit, with `HOMEBREW_NO_ENV_HINTS=1`.
+- The upgrade: `brew upgrade --yes --formula <ticked formulae>`, then `brew upgrade --yes --cask <ticked casks>`, the casks even when the formulae failed, with no time limit. It runs with `HOMEBREW_NO_AUTO_UPDATE=1`, so Homebrew works from the package data the confirmation used, `HOMEBREW_NO_ENV_HINTS=1`, and `SUDO_ASKPASS` set to the helper (above).
 
 ## Notifications
 
@@ -39,7 +58,7 @@ Needs macOS 11 or later (built and tested on Apple silicon), Homebrew, the Xcode
 cargo xtask install
 ```
 
-This builds the release binary, bundles it as `Brew Manager.app` signed ad hoc, copies that to `~/Applications`, and loads a LaunchAgent (`~/Library/LaunchAgents/io.github.tomlin256.brew-manager.plist`) that starts the app now and at each login, with no Dock icon. macOS shows a one-time "Background Items Added" notice. launchd restarts the app after a crash. Running `cargo xtask install` again replaces the app and restarts it.
+This builds the release binary, bundles it with its sudo helper as `Brew Manager.app`, signed ad hoc, copies that to `~/Applications`, and loads a LaunchAgent (`~/Library/LaunchAgents/io.github.tomlin256.brew-manager.plist`) that starts the app now and at each login, with no Dock icon. macOS shows a one-time "Background Items Added" notice. launchd restarts the app after a crash. Running `cargo xtask install` again replaces the app and restarts it.
 
 After Quit the app stays quit until your next login. To start it again:
 
@@ -73,7 +92,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 |---|---|
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
-| `~/Library/Logs/brew-manager.log` | a line for each check, in UTC, and lines for what the app watches and whether it may post |
+| `~/Library/Logs/brew-manager.log` | a line for each check and each `brew upgrade` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off |
 
 ## Command line
 
@@ -91,7 +110,7 @@ The gate, which CI runs on `macos-latest` for each push:
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-The tests run a stand-in `brew` (`tests/fixtures/fake-brew`); the one test that runs the real `brew outdated` sets `HOMEBREW_NO_AUTO_UPDATE=1`.
+The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade`, `--dry-run` included; the one test that runs the real brew (`brew outdated`, then `brew info`) sets `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown.
 
 ## License
 

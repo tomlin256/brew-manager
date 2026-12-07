@@ -192,8 +192,8 @@ pub struct Settings {
     /// The limits on a check's runs of brew, and a plan's.
     pub timeouts: Timeouts,
     pub clock: Clock,
-    /// The sudo helper an upgrade gives brew as `SUDO_ASKPASS`, if there is
-    /// one.
+    /// The sudo helper an upgrade gives brew as `SUDO_ASKPASS`; with none,
+    /// brew gets no `SUDO_ASKPASS`.
     pub askpass: Option<PathBuf>,
 }
 

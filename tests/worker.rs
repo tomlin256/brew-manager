@@ -988,6 +988,26 @@ fn an_upgrade_hands_over_its_lines_and_its_end_then_a_check_follows() {
 }
 
 #[test]
+fn without_the_helper_brew_gets_no_sudo_askpass() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let request = request(&[cask("claude")]);
+    run_worker(
+        dir.path(),
+        &brew,
+        &[Input::Upgrade(request, Stopper::default())],
+    );
+    assert_eq!(
+        upgrade_runs(dir.path()),
+        [(
+            "upgrade --yes --cask claude".to_owned(),
+            "SUDO_ASKPASS=- HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1".to_owned()
+        )]
+    );
+    assert_none_refused(dir.path());
+}
+
+#[test]
 fn a_failing_formulae_run_still_runs_the_casks() {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(

@@ -1,0 +1,24 @@
+#!/bin/sh
+# =============================================================================
+# brew-manager — macOS menu bar status for outdated Homebrew packages
+#
+# Copyright (c) 2026 Rob Tomlin
+#
+# Licensed under the MIT License. See LICENSE file in the project root for
+# full license information.
+# =============================================================================
+#
+# The sudo helper. Brew Manager sets SUDO_ASKPASS to this script for each
+# `brew upgrade`, so when Homebrew runs `sudo -A`, sudo runs it with its
+# prompt as the one argument. It asks for the password in a dialog and
+# prints what was typed on stdout, where sudo reads it: Brew Manager never
+# sees it. Cancel ends it with status 1, and sudo then fails.
+
+exec /usr/bin/osascript - "${1:-Password:}" <<'APPLESCRIPT'
+on run argv
+	set message to "Homebrew needs an administrator password to upgrade." & return & return & (item 1 of argv)
+	activate
+	set answer to display dialog message with title "Brew Manager" with icon caution default answer "" with hidden answer buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel"
+	return text returned of answer
+end run
+APPLESCRIPT

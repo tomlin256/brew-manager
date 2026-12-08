@@ -90,6 +90,24 @@ fn an_image_mounts_passes_its_check_and_is_ejected() {
 }
 
 #[test]
+fn a_failed_attach_leaves_no_folder() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mount_point = dir.path().join("mount");
+    let mut checked = false;
+    let error = xtask::mounted(&dir.path().join("none.dmg"), &mount_point, |_| {
+        checked = true;
+        Ok(())
+    })
+    .expect_err("there is no image to attach");
+    assert!(
+        error.starts_with("`/usr/sbin/diskutil image attach --readOnly --nobrowse "),
+        "{error}"
+    );
+    assert!(!checked, "no check ran");
+    assert!(!mount_point.exists(), "the folder made for it is gone");
+}
+
+#[test]
 fn the_volume_check_verifies_the_apps_signature() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = dir.path().join(format!("{}.app", xtask::APP_NAME));

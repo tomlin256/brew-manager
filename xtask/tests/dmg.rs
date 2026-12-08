@@ -26,8 +26,14 @@ fn askpass() -> PathBuf {
 /// Assembles and signs a bundle at `bundle`.
 fn signed_bundle(bundle: &Path) {
     let binary = std::env::current_exe().expect("this test's binary");
-    xtask::execute(&xtask::bundle_steps(&binary, &askpass(), bundle, false))
-        .expect("the bundle is assembled and signed");
+    xtask::execute(&xtask::bundle_steps(
+        &binary,
+        &askpass(),
+        "The notices.\n",
+        bundle,
+        false,
+    ))
+    .expect("the bundle is assembled and signed");
 }
 
 /// The names at the top of `folder`, sorted.

@@ -43,11 +43,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Builds the release binary and assembles the signed bundle.
+/// Gathers the license notices, so a crate without one fails before the
+/// build; builds the release binary; and assembles the signed bundle.
 fn bundle(paths: &Paths) -> Result<(), String> {
     let cargo = std::env::var_os("CARGO")
         .map(PathBuf::from)
         .ok_or("CARGO is not set: run this as `cargo xtask`, which sets it")?;
+    let notices = xtask::gather_notices(&cargo, &paths.workspace)?;
     xtask::execute(&[xtask::build_step(&cargo)])?;
     let binary = paths.release_binary();
     if !binary.is_file() {
@@ -62,6 +64,7 @@ fn bundle(paths: &Paths) -> Result<(), String> {
     xtask::execute(&xtask::bundle_steps(
         &binary,
         &paths.askpass(),
+        &notices,
         &bundle,
         exists,
     ))?;

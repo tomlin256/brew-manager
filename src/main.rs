@@ -12,7 +12,7 @@
 use brew_manager::app::time::LocalTime;
 use brew_manager::brew::Timeouts;
 use brew_manager::status::Status;
-use brew_manager::{app, config, menu_model, upgrade, worker};
+use brew_manager::{app, config, log_file, menu_model, upgrade, worker};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -148,6 +148,13 @@ fn main() -> ExitCode {
         }
         Ok(Command::CheckOnce(paths)) => check_once(&paths),
         Ok(Command::App(paths)) => {
+            // Finder, `open` and Login Items start the app with stderr on the
+            // null device: its log then goes to the file that launchd sends
+            // the agent's stderr to. A failure goes unreported: stderr is
+            // still the null device, and nothing else is open yet.
+            if let Ok(home) = config::home() {
+                let _ = log_file::redirect_if_null(&home);
+            }
             app::run(worker::Settings {
                 config_file: paths.config_file(),
                 brew_override: paths.brew,

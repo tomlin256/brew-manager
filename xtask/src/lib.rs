@@ -7,17 +7,18 @@
 // full license information.
 // =============================================================================
 
-//! `cargo xtask`: bundles brew-manager as `Brew Manager.app`, signed ad hoc;
-//! makes a disk image of it for a release; and installs it in
-//! `~/Applications` with a LaunchAgent that starts it at login, or
-//! uninstalls both.
+//! `cargo xtask`: bundles brew-manager as `Brew Manager.app`, signed ad hoc,
+//! with the license notices of the crates built into it; makes a disk image
+//! of it for a release; and installs it in `~/Applications` with a
+//! LaunchAgent that starts it at login, or uninstalls both.
 //!
 //! Each task is a list of [`Step`]s, built from what is on disk and what
 //! launchd has loaded, then run in order. The lists are what the unit tests
-//! check; `tests/bundle.rs` runs a bundle's list for real, and `tests/dmg.rs`
-//! an image's.
+//! check; `tests/bundle.rs` runs a bundle's list for real, `tests/dmg.rs` an
+//! image's, and `tests/notices.rs` gathers the workspace's notices.
 
 use plist::{Dictionary, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -59,6 +60,21 @@ pub const IMAGE_FORMAT: &str = "ULFO";
 /// Where the disk image's link to the Applications folder points.
 pub const APPLICATIONS: &str = "/Applications";
 
+/// The folder of license notices for crates that ship none, in the
+/// workspace: `<repository name>.txt` for each repository.
+pub const VENDORED_NOTICES: &str = "resources/licenses";
+
+/// What a crate's license files are named: each starts with one of these,
+/// in any case.
+pub const LICENSE_FILES: [&str; 6] = [
+    "LICENSE",
+    "LICENCE",
+    "COPYING",
+    "COPYRIGHT",
+    "NOTICE",
+    "UNLICENSE",
+];
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
@@ -76,8 +92,9 @@ pub const USAGE: &str = "\
 Usage: cargo xtask bundle | dmg [--tag TAG] | install | uninstall | help
 
   bundle     Build the release binary and assemble it as
-             target/bundle/Brew Manager.app, signed ad hoc
-  dmg        Bundle, then make the disk image
+             target/bundle/Brew Manager.app, with the license notices of
+             the crates built into it, signed ad hoc
+  dmg       Bundle, then make the disk image
              target/dmg/Brew-Manager-<version>-<arch>.dmg, holding the app
              and a link to /Applications, and check it by mounting it.
              With --tag, first check that TAG is v<version>
@@ -265,6 +282,11 @@ pub fn binary_in(app: &Path) -> PathBuf {
 /// The sudo helper inside the bundle at `app`, where the app looks for it.
 pub fn askpass_in(app: &Path) -> PathBuf {
     app.join("Contents/Resources/askpass")
+}
+
+/// The license notices inside the bundle at `app`.
+pub fn licenses_in(app: &Path) -> PathBuf {
+    app.join("Contents/Resources/Licenses.txt")
 }
 
 /// The bundle's `Info.plist`.
@@ -464,9 +486,16 @@ pub fn build_step(cargo: &Path) -> Step {
 
 /// What `bundle` does once the binary is built: assemble the app around
 /// `binary` at `bundle` (replacing one that `exists` there), with the sudo
-/// helper `askpass` in its resources, mode 755, sign it ad hoc, and verify
-/// the signature, which covers the helper too.
-pub fn bundle_steps(binary: &Path, askpass: &Path, bundle: &Path, exists: bool) -> Vec<Step> {
+/// helper `askpass` in its resources, mode 755, and the license `notices`
+/// beside it; sign it ad hoc; and verify the signature, which covers every
+/// file in it.
+pub fn bundle_steps(
+    binary: &Path,
+    askpass: &Path,
+    notices: &str,
+    bundle: &Path,
+    exists: bool,
+) -> Vec<Step> {
     let mut steps = Vec::new();
     if exists {
         steps.push(Step::RemoveDir(bundle.to_path_buf()));
@@ -488,6 +517,10 @@ pub fn bundle_steps(binary: &Path, askpass: &Path, bundle: &Path, exists: bool) 
     steps.push(Step::SetMode {
         path: askpass_in(bundle),
         mode: 0o755,
+    });
+    steps.push(Step::Write {
+        path: licenses_in(bundle),
+        contents: notices.as_bytes().to_vec(),
     });
     steps.push(Step::command(
         CODESIGN,
@@ -642,6 +675,287 @@ pub fn check_volume(volume: &Path) -> Result<(), String> {
         ));
     }
     execute(&[verify_step(&volume.join(&app))])
+}
+
+/// A crate, by name and version.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CrateId {
+    pub name: String,
+    pub version: String,
+}
+
+/// What `cargo metadata` says of a crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    /// The folder of its `Cargo.toml`, which holds the license files it ships.
+    pub dir: PathBuf,
+    /// Its license expression, if its `Cargo.toml` gives one.
+    pub license: Option<String>,
+    /// Its repository's URL, if its `Cargo.toml` names one.
+    pub repository: Option<String>,
+}
+
+/// The target triple of a Mac whose architecture Rust names `arch`.
+pub fn target_triple(arch: &str) -> Result<String, String> {
+    match arch {
+        "aarch64" | "x86_64" => Ok(format!("{arch}-apple-darwin")),
+        other => Err(format!(
+            "no crates to list for the architecture {other}: Macs are arm64 or x86_64"
+        )),
+    }
+}
+
+/// `cargo tree`'s arguments that list the crates built into the binary for
+/// `triple`, one a line: its normal dependencies, less proc-macros, which
+/// run only while it builds.
+pub fn tree_args(manifest: &Path, triple: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "tree".into(),
+        "--locked".into(),
+        "--manifest-path".into(),
+        manifest.into(),
+    ];
+    args.extend(
+        [
+            "--package",
+            EXECUTABLE,
+            "--edges",
+            "normal,no-proc-macro",
+            "--target",
+            triple,
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ]
+        .map(OsString::from),
+    );
+    args
+}
+
+/// `cargo metadata`'s arguments that describe each crate for `triple`.
+pub fn metadata_args(manifest: &Path, triple: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "metadata".into(),
+        "--locked".into(),
+        "--manifest-path".into(),
+        manifest.into(),
+    ];
+    args.extend(["--format-version", "1", "--filter-platform", triple].map(OsString::from));
+    args
+}
+
+/// Runs `program` with `args`, printing the command first as [`execute`]
+/// prints a step, and returns what it printed to stdout, which must be
+/// UTF-8; its stderr passes through. It must exit with status 0. The error
+/// names the command.
+pub fn output_of(program: &Path, args: &[OsString]) -> Result<String, String> {
+    let shown = Step::command(program, args).to_string();
+    println!("{shown}");
+    let output = Command::new(program)
+        .args(args)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("cannot run `{shown}`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`{shown}` ended with {}", output.status));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| format!("`{shown}` printed text that is not UTF-8"))
+}
+
+/// The crates in what `cargo tree --prefix none --format {p}` prints: a line
+/// each, `name vVERSION`, then ` (FOLDER)` for a crate in a folder and
+/// ` (*)` for one listed already.
+pub fn tree_crates(tree: &str) -> Result<BTreeSet<CrateId>, String> {
+    tree.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            match (
+                words.next(),
+                words.next().and_then(|word| word.strip_prefix('v')),
+            ) {
+                (Some(name), Some(version)) if !version.is_empty() => Ok(CrateId {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                }),
+                _ => Err(format!(
+                    "cargo tree printed {line:?}, not a crate's name and version"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// The packages in what `cargo metadata --format-version 1` prints, by name
+/// and version.
+pub fn metadata_packages(json: &str) -> Result<BTreeMap<CrateId, Package>, String> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|error| format!("cargo metadata printed output that does not parse: {error}"))?;
+    let packages = value
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("cargo metadata printed no list of packages")?;
+    packages
+        .iter()
+        .map(|package| {
+            let text = |key: &str| package.get(key).and_then(serde_json::Value::as_str);
+            let (Some(name), Some(version), Some(manifest)) =
+                (text("name"), text("version"), text("manifest_path"))
+            else {
+                return Err(format!(
+                    "cargo metadata printed a package without a name, a version or a \
+                     manifest_path: {package}"
+                ));
+            };
+            let dir = Path::new(manifest).parent().ok_or_else(|| {
+                format!("cargo metadata printed the manifest {manifest}, in no folder")
+            })?;
+            Ok((
+                CrateId {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                },
+                Package {
+                    dir: dir.to_path_buf(),
+                    license: text("license").map(str::to_owned),
+                    repository: text("repository").map(str::to_owned),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The last part of a repository's URL, less any `.git`: `objc2` for
+/// `https://github.com/madsmtm/objc2`. None for a URL that ends without one.
+pub fn repository_name(url: &str) -> Option<&str> {
+    let last = url.trim_end_matches('/').rsplit('/').next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty() && !name.contains(':')).then_some(name)
+}
+
+/// The license files in `dir` (see [`LICENSE_FILES`]), sorted by name.
+pub fn license_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_uppercase())
+            .unwrap_or_default();
+        if LICENSE_FILES.iter().any(|start| name.starts_with(start)) && path.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// A crate's notices, each a heading and its text: the license files it
+/// ships, each under its name, else its repository's notice in `vendored`,
+/// `<repository name>.txt` (`<crate name>.txt` for a crate that names no
+/// repository).
+fn crate_notices(
+    id: &CrateId,
+    package: &Package,
+    vendored: &Path,
+) -> Result<Vec<(String, String)>, String> {
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+    };
+    let files = license_files(&package.dir)
+        .map_err(|error| format!("cannot list {}: {error}", package.dir.display()))?;
+    if !files.is_empty() {
+        return files
+            .iter()
+            .map(|file| {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                Ok((name.into_owned(), read(file)?))
+            })
+            .collect();
+    }
+    let key = package
+        .repository
+        .as_deref()
+        .and_then(repository_name)
+        .unwrap_or(&id.name);
+    let notice = vendored.join(format!("{key}.txt"));
+    if !notice.is_file() {
+        return Err(format!(
+            "{} {} ships no license file, and there is no {}: add it, with the license \
+             text from {}",
+            id.name,
+            id.version,
+            notice.display(),
+            package
+                .repository
+                .as_deref()
+                .unwrap_or("the crate's source")
+        ));
+    }
+    Ok(vec![(FROM_REPOSITORY.to_owned(), read(&notice)?)])
+}
+
+/// The line before each crate's notices.
+pub const RULE: &str = "========================================================================";
+
+/// The heading of a notice that comes from a crate's repository.
+pub const FROM_REPOSITORY: &str = "from its repository, as the crate ships no license file";
+
+/// The license notices of `crates`, which `packages` describes: the app's
+/// first, then the others by name and version. Each crate's are the license
+/// files it ships, else its repository's notice in `vendored`. A crate with
+/// neither is an error naming the file to add.
+pub fn notices(
+    crates: &BTreeSet<CrateId>,
+    packages: &BTreeMap<CrateId, Package>,
+    vendored: &Path,
+) -> Result<String, String> {
+    let (app, others): (Vec<&CrateId>, Vec<&CrateId>) =
+        crates.iter().partition(|id| id.name == EXECUTABLE);
+    if app.is_empty() {
+        return Err(format!("cargo tree does not list {EXECUTABLE}"));
+    }
+    let mut text = format!(
+        "{APP_NAME} {VERSION}\n\nThe license of {APP_NAME}, then those of the crates built into it.\n"
+    );
+    for id in app.into_iter().chain(others) {
+        let package = packages.get(id).ok_or_else(|| {
+            format!(
+                "cargo metadata does not list {} {}, which cargo tree does",
+                id.name, id.version
+            )
+        })?;
+        let given =
+            |field: &Option<String>| field.clone().unwrap_or_else(|| "not given".to_owned());
+        text.push_str(&format!(
+            "\n{RULE}\n{} {}\nLicense: {}\nRepository: {}\n",
+            id.name,
+            id.version,
+            given(&package.license),
+            given(&package.repository)
+        ));
+        for (heading, body) in crate_notices(id, package, vendored)? {
+            text.push_str(&format!("\n--- {heading} ---\n{body}"));
+            if !body.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+    }
+    Ok(text)
+}
+
+/// The license notices of the binary that `cargo` builds from the workspace
+/// at `workspace` for this Mac: [`notices`] of the crates `cargo tree` lists,
+/// as `cargo metadata` describes them.
+pub fn gather_notices(cargo: &Path, workspace: &Path) -> Result<String, String> {
+    let triple = target_triple(std::env::consts::ARCH)?;
+    let manifest = workspace.join("Cargo.toml");
+    let crates = tree_crates(&output_of(cargo, &tree_args(&manifest, &triple))?)?;
+    let packages = metadata_packages(&output_of(cargo, &metadata_args(&manifest, &triple))?)?;
+    notices(&crates, &packages, &workspace.join(VENDORED_NOTICES))
 }
 
 /// What is installed, and whether launchd has the agent loaded.
@@ -1290,6 +1604,7 @@ mod tests {
         let steps = bundle_steps(
             Path::new("/w/target/release/brew-manager"),
             Path::new("/w/resources/askpass"),
+            "The notices.\n",
             bundle,
             false,
         );
@@ -1313,6 +1628,10 @@ mod tests {
                 Step::SetMode {
                     path: bundle.join("Contents/Resources/askpass"),
                     mode: 0o755,
+                },
+                Step::Write {
+                    path: bundle.join("Contents/Resources/Licenses.txt"),
+                    contents: b"The notices.\n".to_vec(),
                 },
                 Step::command(
                     CODESIGN,
@@ -1338,11 +1657,11 @@ mod tests {
     #[test]
     fn a_new_bundle_replaces_the_old() {
         let bundle = Path::new("/w/target/bundle/Brew Manager.app");
-        let steps = bundle_steps(Path::new("/b"), Path::new("/a"), bundle, true);
+        let steps = bundle_steps(Path::new("/b"), Path::new("/a"), "n", bundle, true);
         assert_eq!(steps[0], Step::RemoveDir(bundle.to_path_buf()));
         assert_eq!(
             steps[1..],
-            bundle_steps(Path::new("/b"), Path::new("/a"), bundle, false)
+            bundle_steps(Path::new("/b"), Path::new("/a"), "n", bundle, false)
         );
     }
 
@@ -1351,6 +1670,381 @@ mod tests {
         assert_eq!(
             build_step(Path::new("/c/cargo")).to_string(),
             "/c/cargo build --release --locked --package brew-manager"
+        );
+    }
+
+    #[test]
+    fn a_macs_target_is_its_arch_and_apple_darwin() {
+        assert_eq!(
+            target_triple("aarch64"),
+            Ok("aarch64-apple-darwin".to_owned())
+        );
+        assert_eq!(
+            target_triple("x86_64"),
+            Ok("x86_64-apple-darwin".to_owned())
+        );
+        assert_eq!(
+            target_triple("riscv64"),
+            Err(
+                "no crates to list for the architecture riscv64: Macs are arm64 or x86_64"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn cargo_lists_the_binarys_crates_and_describes_them() {
+        let manifest = Path::new("/w/Cargo.toml");
+        assert_eq!(
+            Step::command("/c/cargo", tree_args(manifest, "aarch64-apple-darwin")).to_string(),
+            "/c/cargo tree --locked --manifest-path /w/Cargo.toml --package brew-manager \
+             --edges normal,no-proc-macro --target aarch64-apple-darwin --prefix none \
+             --format {p}"
+        );
+        assert_eq!(
+            Step::command("/c/cargo", metadata_args(manifest, "x86_64-apple-darwin")).to_string(),
+            "/c/cargo metadata --locked --manifest-path /w/Cargo.toml --format-version 1 \
+             --filter-platform x86_64-apple-darwin"
+        );
+    }
+
+    fn id(name: &str, version: &str) -> CrateId {
+        CrateId {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_tree_lists_each_crate_once() {
+        let tree = "brew-manager v0.1.0 (/w)\nzeta v2.0.0\nalpha v1.0.0 (/r/alpha)\n\
+                    zeta v2.0.0 (*)\n\n";
+        assert_eq!(
+            tree_crates(tree),
+            Ok(BTreeSet::from([
+                id("alpha", "1.0.0"),
+                id("brew-manager", "0.1.0"),
+                id("zeta", "2.0.0"),
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_tree_line_that_is_no_crate_is_named() {
+        for line in ["[build-dependencies]", "alpha 1.0.0", "alpha v", "alpha"] {
+            assert_eq!(
+                tree_crates(&format!("zeta v2.0.0\n{line}\n")),
+                Err(format!(
+                    "cargo tree printed {line:?}, not a crate's name and version"
+                )),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_metadata_gives_each_crates_folder_license_and_repository() {
+        let json = r#"{"packages": [
+            {"name": "alpha", "version": "1.0.0", "manifest_path": "/r/alpha-1.0.0/Cargo.toml",
+             "license": "MIT OR Apache-2.0", "repository": "https://github.com/o/alpha"},
+            {"name": "zeta", "version": "2.0.0", "manifest_path": "/r/zeta-2.0.0/Cargo.toml",
+             "license": null, "repository": null}
+        ], "workspace_members": []}"#;
+        assert_eq!(
+            metadata_packages(json),
+            Ok(BTreeMap::from([
+                (
+                    id("alpha", "1.0.0"),
+                    Package {
+                        dir: PathBuf::from("/r/alpha-1.0.0"),
+                        license: Some("MIT OR Apache-2.0".to_owned()),
+                        repository: Some("https://github.com/o/alpha".to_owned()),
+                    }
+                ),
+                (
+                    id("zeta", "2.0.0"),
+                    Package {
+                        dir: PathBuf::from("/r/zeta-2.0.0"),
+                        license: None,
+                        repository: None,
+                    }
+                ),
+            ]))
+        );
+    }
+
+    #[test]
+    fn metadata_that_is_not_as_expected_is_named() {
+        let error = metadata_packages("not json").expect_err("no JSON");
+        assert!(
+            error.starts_with("cargo metadata printed output that does not parse: "),
+            "{error}"
+        );
+        assert_eq!(
+            metadata_packages(r#"{"packages": {}}"#),
+            Err("cargo metadata printed no list of packages".to_owned())
+        );
+        assert_eq!(
+            metadata_packages(r#"{"packages": [{"name": "a", "version": "1"}]}"#),
+            Err(
+                "cargo metadata printed a package without a name, a version or a \
+                 manifest_path: {\"name\":\"a\",\"version\":\"1\"}"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            metadata_packages(
+                r#"{"packages": [{"name": "a", "version": "1", "manifest_path": "/"}]}"#
+            ),
+            Err("cargo metadata printed the manifest /, in no folder".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_repositorys_name_is_the_last_part_of_its_url() {
+        assert_eq!(
+            repository_name("https://github.com/madsmtm/objc2"),
+            Some("objc2")
+        );
+        assert_eq!(repository_name("https://github.com/o/r.git"), Some("r"));
+        assert_eq!(repository_name("https://github.com/o/r/"), Some("r"));
+        assert_eq!(repository_name("https://"), None);
+        assert_eq!(repository_name(""), None);
+    }
+
+    #[test]
+    fn license_files_are_found_by_name_in_any_case() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for name in [
+            "LICENSE-MIT",
+            "licence.txt",
+            "Copying",
+            "COPYRIGHT",
+            "NOTICE.md",
+            "UNLICENSE",
+            "README.md",
+            "Cargo.toml",
+        ] {
+            std::fs::write(dir.path().join(name), name).expect("a file");
+        }
+        std::fs::create_dir(dir.path().join("LICENSES")).expect("a folder");
+        let found: Vec<String> = license_files(dir.path())
+            .expect("the folder lists")
+            .iter()
+            .map(|path| {
+                path.strip_prefix(dir.path())
+                    .expect("in the folder")
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "COPYRIGHT",
+                "Copying",
+                "LICENSE-MIT",
+                "NOTICE.md",
+                "UNLICENSE",
+                "licence.txt"
+            ]
+        );
+        assert!(license_files(&dir.path().join("missing")).is_err());
+    }
+
+    /// Crates laid out in a temporary folder: the app with its `LICENSE`,
+    /// `alpha` with two license files (the Apache one without a last
+    /// newline), and `zeta` with none, whose repository's notice is vendored.
+    struct Crates {
+        dir: tempfile::TempDir,
+        crates: BTreeSet<CrateId>,
+        packages: BTreeMap<CrateId, Package>,
+    }
+
+    impl Crates {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let folder = |name: &str| {
+                let folder = dir.path().join(name);
+                std::fs::create_dir_all(&folder).expect("a folder");
+                folder
+            };
+            let app = folder("app");
+            std::fs::write(app.join("LICENSE"), "MIT License\nCopyright Rob\n").expect("LICENSE");
+            std::fs::write(app.join("README.md"), "no notice").expect("README");
+            let alpha = folder("alpha");
+            std::fs::write(alpha.join("LICENSE-MIT"), "alpha MIT\n").expect("MIT");
+            std::fs::write(alpha.join("LICENSE-APACHE"), "alpha Apache").expect("Apache");
+            let zeta = folder("zeta");
+            std::fs::write(folder("vendored").join("zeta-repo.txt"), "zeta notice\n")
+                .expect("the vendored notice");
+            let package = |dir: PathBuf, license: Option<&str>, repository: Option<&str>| Package {
+                dir,
+                license: license.map(str::to_owned),
+                repository: repository.map(str::to_owned),
+            };
+            let packages = BTreeMap::from([
+                (
+                    id("brew-manager", "0.9.0"),
+                    package(
+                        app,
+                        Some("MIT"),
+                        Some("https://github.com/tomlin256/brew-manager"),
+                    ),
+                ),
+                (
+                    id("alpha", "1.0.0"),
+                    package(
+                        alpha,
+                        Some("MIT OR Apache-2.0"),
+                        Some("https://github.com/o/alpha"),
+                    ),
+                ),
+                (
+                    id("zeta", "2.0.0"),
+                    package(zeta, None, Some("https://github.com/o/zeta-repo.git")),
+                ),
+            ]);
+            Self {
+                crates: packages.keys().cloned().collect(),
+                packages,
+                dir,
+            }
+        }
+
+        fn vendored(&self) -> PathBuf {
+            self.dir.path().join("vendored")
+        }
+
+        fn notices(&self) -> Result<String, String> {
+            notices(&self.crates, &self.packages, &self.vendored())
+        }
+    }
+
+    #[test]
+    fn the_notices_are_the_apps_then_each_crates_by_name() {
+        assert_eq!(
+            Crates::new().notices(),
+            Ok(format!(
+                "Brew Manager {VERSION}\n\
+                 \n\
+                 The license of Brew Manager, then those of the crates built into it.\n\
+                 \n\
+                 {RULE}\n\
+                 brew-manager 0.9.0\n\
+                 License: MIT\n\
+                 Repository: https://github.com/tomlin256/brew-manager\n\
+                 \n\
+                 --- LICENSE ---\n\
+                 MIT License\n\
+                 Copyright Rob\n\
+                 \n\
+                 {RULE}\n\
+                 alpha 1.0.0\n\
+                 License: MIT OR Apache-2.0\n\
+                 Repository: https://github.com/o/alpha\n\
+                 \n\
+                 --- LICENSE-APACHE ---\n\
+                 alpha Apache\n\
+                 \n\
+                 --- LICENSE-MIT ---\n\
+                 alpha MIT\n\
+                 \n\
+                 {RULE}\n\
+                 zeta 2.0.0\n\
+                 License: not given\n\
+                 Repository: https://github.com/o/zeta-repo.git\n\
+                 \n\
+                 --- {FROM_REPOSITORY} ---\n\
+                 zeta notice\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_crate_that_names_no_repository_takes_the_notice_named_for_it() {
+        let mut crates = Crates::new();
+        let zeta = id("zeta", "2.0.0");
+        crates.packages.get_mut(&zeta).expect("zeta").repository = None;
+        std::fs::write(crates.vendored().join("zeta.txt"), "zeta's own\n").expect("a notice");
+        let text = crates.notices().expect("the notices");
+        assert!(
+            text.ends_with(&format!(
+                "{RULE}\nzeta 2.0.0\nLicense: not given\nRepository: not given\n\n\
+                 --- {FROM_REPOSITORY} ---\nzeta's own\n"
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_crate_with_no_notice_fails_naming_the_file_to_add() {
+        let crates = Crates::new();
+        std::fs::remove_file(crates.vendored().join("zeta-repo.txt")).expect("remove");
+        assert_eq!(
+            crates.notices(),
+            Err(format!(
+                "zeta 2.0.0 ships no license file, and there is no {}: add it, with the \
+                 license text from https://github.com/o/zeta-repo.git",
+                crates.vendored().join("zeta-repo.txt").display()
+            ))
+        );
+
+        let mut crates = Crates::new();
+        let zeta = id("zeta", "2.0.0");
+        crates.packages.get_mut(&zeta).expect("zeta").repository = None;
+        assert_eq!(
+            crates.notices(),
+            Err(format!(
+                "zeta 2.0.0 ships no license file, and there is no {}: add it, with the \
+                 license text from the crate's source",
+                crates.vendored().join("zeta.txt").display()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_crate_the_metadata_lacks_fails_naming_it() {
+        let mut crates = Crates::new();
+        crates.packages.remove(&id("alpha", "1.0.0"));
+        assert_eq!(
+            crates.notices(),
+            Err("cargo metadata does not list alpha 1.0.0, which cargo tree does".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_tree_without_the_app_fails() {
+        let mut crates = Crates::new();
+        crates.crates.remove(&id("brew-manager", "0.9.0"));
+        assert_eq!(
+            crates.notices(),
+            Err("cargo tree does not list brew-manager".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_notice_that_cannot_be_read_fails_naming_it() {
+        let crates = Crates::new();
+        let mit = crates.dir.path().join("alpha/LICENSE-MIT");
+        std::fs::write(&mit, [0xff, 0xfe]).expect("not UTF-8");
+        let error = crates.notices().expect_err("not UTF-8");
+        assert!(
+            error.starts_with(&format!("cannot read {}: ", mit.display())),
+            "{error}"
+        );
+
+        let mut crates = Crates::new();
+        let missing = crates.dir.path().join("missing");
+        crates
+            .packages
+            .get_mut(&id("alpha", "1.0.0"))
+            .expect("alpha")
+            .dir = missing.clone();
+        let error = crates.notices().expect_err("no folder");
+        assert!(
+            error.starts_with(&format!("cannot list {}: ", missing.display())),
+            "{error}"
         );
     }
 

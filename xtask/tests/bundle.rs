@@ -8,8 +8,8 @@
 // =============================================================================
 
 //! Steps that run real programs: a bundle assembled in a temporary folder
-//! around a stand-in binary (this test's own) and the real sudo helper,
-//! signed and verified by the real `codesign`.
+//! around a stand-in binary (this test's own), the real sudo helper and
+//! stand-in notices, signed and verified by the real `codesign`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -52,15 +52,19 @@ fn askpass() -> PathBuf {
         .join("resources/askpass")
 }
 
+/// Stand-in license notices.
+const NOTICES: &str = "The notices.\n";
+
 /// The steps that assemble, sign and verify a bundle at `bundle`.
 fn steps(bundle: &Path, exists: bool) -> Vec<Step> {
-    xtask::bundle_steps(&stand_in(), &askpass(), bundle, exists)
+    xtask::bundle_steps(&stand_in(), &askpass(), NOTICES, bundle, exists)
 }
 
 /// The files of a signed bundle.
-const SIGNED: [&str; 4] = [
+const SIGNED: [&str; 5] = [
     "Contents/Info.plist",
     "Contents/MacOS/brew-manager",
+    "Contents/Resources/Licenses.txt",
     "Contents/Resources/askpass",
     "Contents/_CodeSignature/CodeResources",
 ];
@@ -77,7 +81,7 @@ fn described(bundle: &Path) -> String {
 }
 
 #[test]
-fn a_bundle_is_its_three_files_and_signed_ad_hoc() {
+fn a_bundle_is_its_four_files_and_signed_ad_hoc() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = bundle_in(dir.path());
     let steps = steps(&bundle, false);
@@ -89,7 +93,11 @@ fn a_bundle_is_its_three_files_and_signed_ad_hoc() {
         .expect("a codesign step");
 
     xtask::execute(&steps[..signing]).expect("the bundle is assembled");
-    assert_eq!(tree(&bundle), SIGNED[..3]);
+    assert_eq!(tree(&bundle), SIGNED[..4]);
+    assert_eq!(
+        std::fs::read_to_string(xtask::licenses_in(&bundle)).expect("the notices"),
+        NOTICES
+    );
     let helper = xtask::askpass_in(&bundle);
     assert_eq!(
         std::fs::read(&helper).expect("the helper"),
@@ -101,8 +109,8 @@ fn a_bundle_is_its_three_files_and_signed_ad_hoc() {
         .mode();
     assert_eq!(mode & 0o7777, 0o755, "{mode:o}");
 
-    // Signing seals Info.plist, the helper and the binary in CodeResources;
-    // the verification is the last step.
+    // Signing seals Info.plist, the helper, the notices and the binary in
+    // CodeResources; the verification is the last step.
     xtask::execute(&steps[signing..]).expect("codesign signs and verifies the bundle");
     assert_eq!(tree(&bundle), SIGNED);
     let description = described(&bundle);
@@ -127,7 +135,11 @@ fn a_second_bundle_replaces_the_first() {
 
 #[test]
 fn a_tampered_bundle_fails_verification() {
-    for file in ["Contents/Info.plist", "Contents/Resources/askpass"] {
+    for file in [
+        "Contents/Info.plist",
+        "Contents/Resources/askpass",
+        "Contents/Resources/Licenses.txt",
+    ] {
         let dir = tempfile::tempdir().expect("temp dir");
         let bundle = bundle_in(dir.path());
         let steps = steps(&bundle, false);

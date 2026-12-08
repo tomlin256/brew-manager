@@ -2,7 +2,7 @@
 
 Closes [#2](https://github.com/tomlin256/brew-manager/issues/2).
 
-Status: awaiting approval.
+Status: approved 2026-12-08 with each decision as recommended; in progress. Deviations are under Outcome.
 
 ## Goal
 
@@ -191,3 +191,7 @@ Not in this plan: notarization (decision 1); an Open at Login item in the menu (
 ## Outcome
 
 Filled in as the steps land.
+
+| Step | Commit | Deviation from the plan above |
+|---|---|---|
+| 1 | `feat(#2): the app keeps its own log` | `log_file::open` makes the log and its folder and opens it for appending, with a test of its own. `sys::redirect(source, target)` points any descriptor at another's file, so its test writes through a temporary file rather than the harness's stderr; `redirect_if_null` calls it for stderr. The null device is a character device with `/dev/null`'s device number. The existing test of the notifications-off line gets HOME a temporary folder and checks that, with stderr a pipe, no log file is made; it and the FIFO test share their helpers. Mutants, each test run alone under a 60 s watchdog, control green, and each fails its test: the null device never found (the FIFO test hangs), always found (also the piped test), and any character device taken for it; no `dup2` (also the FIFO test); the log overwritten, not appended to; no folder made; the call in `main` removed (the FIFO test hangs); the null check skipped (the piped test). The character-device check alone ran as no mutant: no other device has `/dev/null`'s number to test with. Gate green, 323 tests |

@@ -9,11 +9,12 @@
 
 #![allow(unsafe_code)]
 
-//! Safe wrappers over the libc calls that run brew in a session of its own:
-//! `setsid`, `killpg` and `waitid`. Outside `src/app/`, this is the only
-//! module allowed `unsafe`.
+//! Safe wrappers over libc calls: `setsid`, `killpg` and `waitid`, which run
+//! brew in a session of its own, and `dup2`, which sends stderr to the log
+//! file. Outside `src/app/`, this is the only module allowed `unsafe`.
 
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -99,6 +100,29 @@ pub fn wait_exit_unreaped(pid: u32) -> io::Result<()> {
     }
 }
 
+/// Points `target`'s descriptor at what `source` is open on, as `dup2` does:
+/// whatever is written to that descriptor from then on, through `target` or
+/// by its number, as std's stderr writes to 2, goes to `source`'s file.
+/// `source` can be closed after.
+pub fn redirect(source: &impl AsFd, target: &impl AsFd) -> io::Result<()> {
+    let from = source.as_fd().as_raw_fd();
+    let onto = target.as_fd().as_raw_fd();
+    loop {
+        // SAFETY: dup2 takes two descriptors and reads or writes no memory.
+        // Both stay open for the call, being borrowed. It replaces `onto` in
+        // one step, so `target`, and anything else that writes to `onto` by
+        // number, holds an open descriptor throughout.
+        let rc = unsafe { libc::dup2(from, onto) };
+        if rc != -1 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// The id of the session `pid` is in: its leader's pid.
 #[cfg(test)]
 pub(crate) fn session_of(pid: u32) -> io::Result<u32> {
@@ -175,6 +199,21 @@ mod tests {
         );
         assert_eq!(group, pid, "the process group's id");
         assert_eq!(String::from_utf8_lossy(&tty.stdout).trim(), "??");
+    }
+
+    #[test]
+    fn a_redirected_descriptor_writes_to_the_source() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = std::fs::File::create(dir.path().join("source")).expect("a file");
+        let mut target = std::fs::File::create(dir.path().join("target")).expect("a file");
+        redirect(&source, &target).expect("dup2 succeeds");
+        drop(source);
+        target.write_all(b"line\n").expect("the write succeeds");
+        drop(target);
+        let read = |name: &str| std::fs::read(dir.path().join(name)).expect("read");
+        assert_eq!(read("source"), b"line\n");
+        assert_eq!(read("target"), b"");
     }
 
     #[test]

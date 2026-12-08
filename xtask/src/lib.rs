@@ -7,13 +7,15 @@
 // full license information.
 // =============================================================================
 
-//! `cargo xtask`: bundles brew-manager as `Brew Manager.app`, signed ad hoc,
-//! and installs it in `~/Applications` with a LaunchAgent that starts it at
-//! login, or uninstalls both.
+//! `cargo xtask`: bundles brew-manager as `Brew Manager.app`, signed ad hoc;
+//! makes a disk image of it for a release; and installs it in
+//! `~/Applications` with a LaunchAgent that starts it at login, or
+//! uninstalls both.
 //!
 //! Each task is a list of [`Step`]s, built from what is on disk and what
 //! launchd has loaded, then run in order. The lists are what the unit tests
-//! check; `tests/bundle.rs` runs a bundle's list for real.
+//! check; `tests/bundle.rs` runs a bundle's list for real, and `tests/dmg.rs`
+//! an image's.
 
 use plist::{Dictionary, Value};
 use std::ffi::{OsStr, OsString};
@@ -42,6 +44,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LOG: &str = "Library/Logs/brew-manager.log";
 
 pub const CODESIGN: &str = "/usr/bin/codesign";
+pub const DISKUTIL: &str = "/usr/sbin/diskutil";
 pub const DITTO: &str = "/usr/bin/ditto";
 pub const LAUNCHCTL: &str = "/bin/launchctl";
 pub const ID: &str = "/usr/bin/id";
@@ -49,20 +52,35 @@ pub const ID: &str = "/usr/bin/id";
 /// `launchctl print` exits with this for a service it cannot find.
 pub const LAUNCHCTL_NOT_FOUND: i32 = 113;
 
+/// The disk image's format: compressed with lzfse, read-only, which macOS
+/// 10.11 and later open.
+pub const IMAGE_FORMAT: &str = "ULFO";
+
+/// Where the disk image's link to the Applications folder points.
+pub const APPLICATIONS: &str = "/Applications";
+
 /// What the command line asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
     Help,
     Bundle,
+    /// The disk image; with a tag, only if it is `v` and the version.
+    Dmg {
+        tag: Option<String>,
+    },
     Install,
     Uninstall,
 }
 
 pub const USAGE: &str = "\
-Usage: cargo xtask bundle | install | uninstall | help
+Usage: cargo xtask bundle | dmg [--tag TAG] | install | uninstall | help
 
   bundle     Build the release binary and assemble it as
              target/bundle/Brew Manager.app, signed ad hoc
+  dmg        Bundle, then make the disk image
+             target/dmg/Brew-Manager-<version>-<arch>.dmg, holding the app
+             and a link to /Applications, and check it by mounting it.
+             With --tag, first check that TAG is v<version>
   install    Bundle, then install the app in ~/Applications with a
              LaunchAgent that starts it now and at each login
   uninstall  Stop the app, and remove the LaunchAgent and the app; the
@@ -71,17 +89,58 @@ Usage: cargo xtask bundle | install | uninstall | help
 
 /// Parses the arguments after `cargo xtask`. The error names what is wrong.
 pub fn parse(args: &[String]) -> Result<Task, String> {
-    match args {
-        [task] => match task.as_str() {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => Err("no task given".to_owned()),
+        ["dmg", "--tag"] => Err("`--tag` needs a tag, such as v0.2.0".to_owned()),
+        ["dmg", "--tag", tag] => Ok(Task::Dmg {
+            tag: Some((*tag).to_owned()),
+        }),
+        ["dmg", "--tag", _, extra, ..] | [_, extra, ..] => {
+            Err(format!("unexpected argument `{extra}`"))
+        }
+        [task] => match *task {
             "bundle" => Ok(Task::Bundle),
+            "dmg" => Ok(Task::Dmg { tag: None }),
             "install" => Ok(Task::Install),
             "uninstall" => Ok(Task::Uninstall),
             "help" | "--help" => Ok(Task::Help),
             other => Err(format!("unknown task `{other}`")),
         },
-        [] => Err("no task given".to_owned()),
-        [_, extra, ..] => Err(format!("unexpected argument `{extra}`")),
     }
+}
+
+/// Checks that `tag` is `v` and `version`, as a release's tag must be for
+/// its disk image. The error names both, and what to change.
+pub fn check_tag(tag: &str, version: &str) -> Result<(), String> {
+    match tag.strip_prefix('v') {
+        Some(tagged) if tagged == version => Ok(()),
+        Some(tagged) => Err(format!(
+            "the tag is {tag}, but [workspace.package] version in Cargo.toml is {version}: \
+             set the version to {tagged}, or tag v{version}"
+        )),
+        None => Err(format!(
+            "the tag is {tag}, which does not start with v: a release's tag is v and \
+             [workspace.package] version in Cargo.toml, v{version}"
+        )),
+    }
+}
+
+/// The disk image's name for the architecture `arch`, as Rust names it
+/// (`std::env::consts::ARCH`): Apple's name, `arm64` or `x86_64`.
+pub fn arch_name(arch: &str) -> Result<&'static str, String> {
+    match arch {
+        "aarch64" => Ok("arm64"),
+        "x86_64" => Ok("x86_64"),
+        other => Err(format!(
+            "no disk image for the architecture {other}: Macs are arm64 or x86_64"
+        )),
+    }
+}
+
+/// The disk image's file name, as a release carries it.
+pub fn image_name(version: &str, arch: &str) -> String {
+    format!("{}-{version}-{arch}.dmg", APP_NAME.replace(' ', "-"))
 }
 
 /// Where the tasks read and write.
@@ -160,6 +219,22 @@ impl Paths {
     /// The bundle that `bundle` assembles.
     pub fn bundle(&self) -> PathBuf {
         self.target.join("bundle").join(format!("{APP_NAME}.app"))
+    }
+
+    /// What `dmg` puts in the disk image, staged.
+    pub fn stage(&self) -> PathBuf {
+        self.target.join("dmg/stage")
+    }
+
+    /// The disk image that `dmg` makes, for the architecture `arch` (Apple's
+    /// name for it).
+    pub fn image(&self, arch: &str) -> PathBuf {
+        self.target.join("dmg").join(image_name(VERSION, arch))
+    }
+
+    /// Where `dmg` mounts the image to check it.
+    pub fn mount_point(&self) -> PathBuf {
+        self.target.join("dmg/mount")
     }
 
     /// The installed app.
@@ -258,6 +333,8 @@ pub enum Step {
     Write { path: PathBuf, contents: Vec<u8> },
     /// Set a file's permissions to `mode`, as `chmod` does.
     SetMode { path: PathBuf, mode: u32 },
+    /// Make a symbolic link at `link` to `target`.
+    Symlink { link: PathBuf, target: PathBuf },
     /// Remove a file.
     RemoveFile(PathBuf),
     /// Remove a folder and everything in it.
@@ -299,6 +376,7 @@ impl Step {
                 path,
                 std::fs::Permissions::from_mode(*mode),
             )),
+            Self::Symlink { link, target } => io(std::os::unix::fs::symlink(target, link)),
             Self::RemoveFile(path) => io(std::fs::remove_file(path)),
             Self::RemoveDir(path) => io(std::fs::remove_dir_all(path)),
             Self::Command { program, args } => {
@@ -339,6 +417,12 @@ impl fmt::Display for Step {
             Self::SetMode { path, mode } => {
                 write!(f, "chmod {mode:o} {}", shown(path.as_os_str()))
             }
+            Self::Symlink { link, target } => write!(
+                f,
+                "ln -s {} {}",
+                shown(target.as_os_str()),
+                shown(link.as_os_str())
+            ),
             Self::RemoveFile(path) => write!(f, "rm {}", shown(path.as_os_str())),
             Self::RemoveDir(path) => write!(f, "rm -r {}", shown(path.as_os_str())),
             Self::Command { program, args } => {
@@ -405,21 +489,159 @@ pub fn bundle_steps(binary: &Path, askpass: &Path, bundle: &Path, exists: bool) 
         path: askpass_in(bundle),
         mode: 0o755,
     });
-    let bundle = bundle.as_os_str();
     steps.push(Step::command(
         CODESIGN,
         [
             OsStr::new("--force"),
             OsStr::new("--sign"),
             OsStr::new("-"),
-            bundle,
+            bundle.as_os_str(),
         ],
     ));
-    steps.push(Step::command(
-        CODESIGN,
-        [OsStr::new("--verify"), OsStr::new("--strict"), bundle],
-    ));
+    steps.push(verify_step(bundle));
     steps
+}
+
+/// Verifies the signature of the bundle at `bundle`, which covers every file
+/// in it.
+pub fn verify_step(bundle: &Path) -> Step {
+    Step::command(
+        CODESIGN,
+        [
+            OsStr::new("--verify"),
+            OsStr::new("--strict"),
+            bundle.as_os_str(),
+        ],
+    )
+}
+
+/// What an earlier `dmg` left behind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leftover {
+    pub stage: bool,
+    pub image: bool,
+}
+
+/// What `dmg` does once the bundle at `bundle` is made: stage a copy of it,
+/// which keeps its signature, and a link to the Applications folder, in
+/// `stage`, and make the disk image at `image` from them, replacing what an
+/// earlier run `left`.
+pub fn dmg_steps(bundle: &Path, stage: &Path, image: &Path, left: Leftover) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if left.stage {
+        steps.push(Step::RemoveDir(stage.to_path_buf()));
+    }
+    if left.image {
+        steps.push(Step::RemoveFile(image.to_path_buf()));
+    }
+    steps.extend([
+        Step::CreateDir(stage.to_path_buf()),
+        Step::command(
+            DITTO,
+            [bundle.to_path_buf(), stage.join(format!("{APP_NAME}.app"))],
+        ),
+        Step::Symlink {
+            link: stage.join("Applications"),
+            target: PathBuf::from(APPLICATIONS),
+        },
+        Step::command(
+            DISKUTIL,
+            [
+                OsStr::new("image"),
+                OsStr::new("create"),
+                OsStr::new("from"),
+                OsStr::new("--format"),
+                OsStr::new(IMAGE_FORMAT),
+                OsStr::new("--volumeName"),
+                OsStr::new(APP_NAME),
+                stage.as_os_str(),
+                image.as_os_str(),
+            ],
+        ),
+    ]);
+    steps
+}
+
+/// Attaches the disk image at `image` read-only, hidden from Finder, at
+/// `mount_point`, which must not be there yet; runs `check` on the mounted
+/// volume; and ejects it whatever the check found. The error is the check's,
+/// the eject's, or both.
+pub fn mounted<T>(
+    image: &Path,
+    mount_point: &Path,
+    check: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    if mount_point.symlink_metadata().is_ok() {
+        let shown = shown(mount_point.as_os_str());
+        return Err(format!(
+            "{shown} is there already: if a check that did not end left an image mounted \
+             there, eject it with `{DISKUTIL} eject {shown}`, else remove it"
+        ));
+    }
+    execute(&[Step::command(
+        DISKUTIL,
+        [
+            OsStr::new("image"),
+            OsStr::new("attach"),
+            OsStr::new("--readOnly"),
+            OsStr::new("--nobrowse"),
+            OsStr::new("--mountPoint"),
+            mount_point.as_os_str(),
+            image.as_os_str(),
+        ],
+    )])?;
+    let checked = check(mount_point);
+    let ejected = execute(&[Step::command(
+        DISKUTIL,
+        [OsStr::new("eject"), mount_point.as_os_str()],
+    )]);
+    match (checked, ejected) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(eject)) => Err(format!("{error}; then {eject}")),
+    }
+}
+
+/// Checks the disk image mounted at `volume`: it holds the app and a link to
+/// the Applications folder, nothing else; the app's `Info.plist` is this
+/// version's; and the app's signature verifies.
+pub fn check_volume(volume: &Path) -> Result<(), String> {
+    let app = format!("{APP_NAME}.app");
+    let mut names = std::fs::read_dir(volume)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| format!("cannot list {}: {error}", volume.display()))?;
+    names.sort();
+    if names != ["Applications", app.as_str()] {
+        return Err(format!(
+            "the image holds {names:?}, not [\"Applications\", \"{app}\"]"
+        ));
+    }
+    let link = volume.join("Applications");
+    match std::fs::read_link(&link) {
+        Ok(target) if target == Path::new(APPLICATIONS) => {}
+        Ok(target) => {
+            return Err(format!(
+                "{} links to {}, not {APPLICATIONS}",
+                link.display(),
+                target.display()
+            ));
+        }
+        Err(error) => return Err(format!("{} is no link: {error}", link.display())),
+    }
+    let info = volume.join(&app).join("Contents/Info.plist");
+    let found =
+        std::fs::read(&info).map_err(|error| format!("cannot read {}: {error}", info.display()))?;
+    if found != xml(&info_plist()) {
+        return Err(format!(
+            "{} is not the Info.plist of version {VERSION}",
+            info.display()
+        ));
+    }
+    execute(&[verify_step(&volume.join(&app))])
 }
 
 /// What is installed, and whether launchd has the agent loaded.
@@ -631,6 +853,13 @@ mod tests {
     #[test]
     fn each_task_parses() {
         assert_eq!(parse(&args(&["bundle"])), Ok(Task::Bundle));
+        assert_eq!(parse(&args(&["dmg"])), Ok(Task::Dmg { tag: None }));
+        assert_eq!(
+            parse(&args(&["dmg", "--tag", "v0.2.0"])),
+            Ok(Task::Dmg {
+                tag: Some("v0.2.0".to_owned())
+            })
+        );
         assert_eq!(parse(&args(&["install"])), Ok(Task::Install));
         assert_eq!(parse(&args(&["uninstall"])), Ok(Task::Uninstall));
         assert_eq!(parse(&args(&["help"])), Ok(Task::Help));
@@ -648,13 +877,254 @@ mod tests {
             parse(&args(&["install", "now"])),
             Err("unexpected argument `now`".to_owned())
         );
+        assert_eq!(
+            parse(&args(&["dmg", "--tag"])),
+            Err("`--tag` needs a tag, such as v0.2.0".to_owned())
+        );
+        assert_eq!(
+            parse(&args(&["dmg", "--sign"])),
+            Err("unexpected argument `--sign`".to_owned())
+        );
+        assert_eq!(
+            parse(&args(&["dmg", "--tag", "v0.2.0", "now"])),
+            Err("unexpected argument `now`".to_owned())
+        );
+        assert_eq!(
+            parse(&args(&["bundle", "--tag", "v0.2.0"])),
+            Err("unexpected argument `--tag`".to_owned())
+        );
     }
 
     #[test]
     fn usage_names_each_task() {
-        for task in ["bundle", "install", "uninstall", "help"] {
+        for task in ["bundle", "dmg [--tag TAG]", "install", "uninstall", "help"] {
             assert!(USAGE.contains(task), "usage lacks {task}");
         }
+    }
+
+    #[test]
+    fn a_release_tag_is_v_and_the_version() {
+        assert_eq!(check_tag("v0.2.0", "0.2.0"), Ok(()));
+        assert_eq!(
+            check_tag("v0.3.0", "0.2.0"),
+            Err(
+                "the tag is v0.3.0, but [workspace.package] version in Cargo.toml is 0.2.0: \
+                 set the version to 0.3.0, or tag v0.2.0"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            check_tag("0.2.0", "0.2.0"),
+            Err(
+                "the tag is 0.2.0, which does not start with v: a release's tag is v and \
+                 [workspace.package] version in Cargo.toml, v0.2.0"
+                    .to_owned()
+            )
+        );
+        assert!(check_tag("v0.2.0-rc.1", "0.2.0").is_err());
+        assert!(check_tag("V0.2.0", "0.2.0").is_err());
+    }
+
+    #[test]
+    fn an_image_is_named_for_its_version_and_architecture() {
+        assert_eq!(arch_name("aarch64"), Ok("arm64"));
+        assert_eq!(arch_name("x86_64"), Ok("x86_64"));
+        assert_eq!(
+            arch_name("powerpc"),
+            Err("no disk image for the architecture powerpc: Macs are arm64 or x86_64".to_owned())
+        );
+        assert_eq!(image_name("0.2.0", "arm64"), "Brew-Manager-0.2.0-arm64.dmg");
+        let paths = paths();
+        assert_eq!(
+            paths.image("arm64"),
+            PathBuf::from(format!("/w/target/dmg/Brew-Manager-{VERSION}-arm64.dmg"))
+        );
+        assert_eq!(paths.stage(), Path::new("/w/target/dmg/stage"));
+        assert_eq!(paths.mount_point(), Path::new("/w/target/dmg/mount"));
+    }
+
+    /// The steps that stage the bundle and make the image, after any
+    /// removals.
+    fn imaging(stage: &Path, image: &Path) -> Vec<Step> {
+        vec![
+            Step::CreateDir(stage.to_path_buf()),
+            Step::command(
+                DITTO,
+                [
+                    "/w/target/bundle/Brew Manager.app",
+                    "/w/target/dmg/stage/Brew Manager.app",
+                ],
+            ),
+            Step::Symlink {
+                link: PathBuf::from("/w/target/dmg/stage/Applications"),
+                target: PathBuf::from("/Applications"),
+            },
+            Step::command(
+                DISKUTIL,
+                [
+                    OsStr::new("image"),
+                    "create".as_ref(),
+                    "from".as_ref(),
+                    "--format".as_ref(),
+                    "ULFO".as_ref(),
+                    "--volumeName".as_ref(),
+                    "Brew Manager".as_ref(),
+                    stage.as_os_str(),
+                    image.as_os_str(),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_image_is_made_from_a_staged_copy_and_a_link() {
+        let paths = paths();
+        let (stage, image) = (paths.stage(), paths.image("arm64"));
+        assert_eq!(
+            dmg_steps(&paths.bundle(), &stage, &image, Leftover::default()),
+            imaging(&stage, &image)
+        );
+        let shown: Vec<_> = imaging(&stage, &image)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            shown[1..],
+            [
+                "/usr/bin/ditto '/w/target/bundle/Brew Manager.app' \
+                 '/w/target/dmg/stage/Brew Manager.app'"
+                    .to_owned(),
+                "ln -s /Applications /w/target/dmg/stage/Applications".to_owned(),
+                format!(
+                    "/usr/sbin/diskutil image create from --format ULFO --volumeName \
+                     'Brew Manager' /w/target/dmg/stage {}",
+                    image.display()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_image_replaces_what_an_earlier_run_left() {
+        let paths = paths();
+        let (stage, image) = (paths.stage(), paths.image("arm64"));
+        let mut expected = vec![
+            Step::RemoveDir(stage.clone()),
+            Step::RemoveFile(image.clone()),
+        ];
+        expected.extend(imaging(&stage, &image));
+        let both = Leftover {
+            stage: true,
+            image: true,
+        };
+        assert_eq!(dmg_steps(&paths.bundle(), &stage, &image, both), expected);
+        let only_image = Leftover {
+            image: true,
+            ..Leftover::default()
+        };
+        assert_eq!(
+            dmg_steps(&paths.bundle(), &stage, &image, only_image),
+            expected[1..]
+        );
+    }
+
+    /// A folder laid out as a mounted image's top level: the app, holding
+    /// only `info` as its Info.plist, and a link to the Applications folder.
+    fn volume(info: &[u8]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let contents = dir.path().join("Brew Manager.app/Contents");
+        std::fs::create_dir_all(&contents).expect("the app's folders");
+        std::fs::write(contents.join("Info.plist"), info).expect("Info.plist");
+        std::os::unix::fs::symlink("/Applications", dir.path().join("Applications"))
+            .expect("the link");
+        dir
+    }
+
+    #[test]
+    fn a_volume_holding_anything_else_fails_the_check() {
+        let extra = volume(&xml(&info_plist()));
+        std::fs::write(extra.path().join(".DS_Store"), b"").expect("an extra file");
+        assert_eq!(
+            check_volume(extra.path()),
+            Err(
+                "the image holds [\".DS_Store\", \"Applications\", \"Brew Manager.app\"], \
+                 not [\"Applications\", \"Brew Manager.app\"]"
+                    .to_owned()
+            )
+        );
+
+        let no_app = volume(&xml(&info_plist()));
+        std::fs::remove_dir_all(no_app.path().join("Brew Manager.app")).expect("remove");
+        assert_eq!(
+            check_volume(no_app.path()),
+            Err(
+                "the image holds [\"Applications\"], not [\"Applications\", \
+                 \"Brew Manager.app\"]"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_volume_whose_link_is_wrong_fails_the_check() {
+        let elsewhere = volume(&xml(&info_plist()));
+        let link = elsewhere.path().join("Applications");
+        std::fs::remove_file(&link).expect("remove the link");
+        std::os::unix::fs::symlink("/Users", &link).expect("a link elsewhere");
+        assert_eq!(
+            check_volume(elsewhere.path()),
+            Err(format!(
+                "{} links to /Users, not /Applications",
+                link.display()
+            ))
+        );
+
+        let folder = volume(&xml(&info_plist()));
+        let link = folder.path().join("Applications");
+        std::fs::remove_file(&link).expect("remove the link");
+        std::fs::create_dir(&link).expect("a folder in its place");
+        let error = check_volume(folder.path()).expect_err("a folder is no link");
+        assert!(
+            error.starts_with(&format!("{} is no link: ", link.display())),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_mount_point_in_the_way_fails_before_anything_attaches() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mount_point = dir.path().join("mount");
+        std::fs::create_dir(&mount_point).expect("a folder in the way");
+        let mut checked = false;
+        let result = mounted(&dir.path().join("none.dmg"), &mount_point, |_| {
+            checked = true;
+            Ok(())
+        });
+        let shown = mount_point.display();
+        assert_eq!(
+            result,
+            Err(format!(
+                "{shown} is there already: if a check that did not end left an image \
+                 mounted there, eject it with `/usr/sbin/diskutil eject {shown}`, else \
+                 remove it"
+            ))
+        );
+        assert!(!checked, "no check ran");
+    }
+
+    #[test]
+    fn a_volume_with_another_versions_app_fails_the_check() {
+        let other = volume(b"<plist/>");
+        assert_eq!(
+            check_volume(other.path()),
+            Err(format!(
+                "{} is not the Info.plist of version {VERSION}",
+                other
+                    .path()
+                    .join("Brew Manager.app/Contents/Info.plist")
+                    .display()
+            ))
+        );
     }
 
     #[test]
@@ -1172,6 +1642,16 @@ mod tests {
             .expect("the mode is set");
             assert_eq!(mode(&copy), set, "{set:o}");
         }
+        let link = folder.join("Applications");
+        execute(&[Step::Symlink {
+            link: link.clone(),
+            target: PathBuf::from("/Applications"),
+        }])
+        .expect("the link is made");
+        assert_eq!(
+            std::fs::read_link(&link).expect("a link"),
+            Path::new("/Applications")
+        );
         execute(&[
             Step::RemoveFile(file.clone()),
             Step::RemoveDir(dir.path().join("a")),

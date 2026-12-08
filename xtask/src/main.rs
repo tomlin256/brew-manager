@@ -7,8 +7,8 @@
 // full license information.
 // =============================================================================
 
-//! `cargo xtask bundle | install | uninstall`: the tasks that the library
-//! builds as lists of steps, run against this Mac.
+//! `cargo xtask bundle | dmg | install | uninstall`: the tasks that the
+//! library builds as lists of steps, run against this Mac.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -29,6 +29,7 @@ fn main() -> ExitCode {
     };
     let result = Paths::from_env().and_then(|paths| match task {
         Task::Bundle => bundle(&paths),
+        Task::Dmg { tag } => dmg(&paths, tag.as_deref()),
         Task::Install => install(&paths),
         Task::Uninstall => uninstall(&paths),
         Task::Help => Ok(()),
@@ -65,6 +66,26 @@ fn bundle(paths: &Paths) -> Result<(), String> {
         exists,
     ))?;
     println!("Bundled {}", bundle.display());
+    Ok(())
+}
+
+/// Checks the tag, if given, before anything is built; bundles; makes the
+/// disk image; and checks it.
+fn dmg(paths: &Paths, tag: Option<&str>) -> Result<(), String> {
+    if let Some(tag) = tag {
+        xtask::check_tag(tag, xtask::VERSION)?;
+    }
+    let arch = xtask::arch_name(std::env::consts::ARCH)?;
+    bundle(paths)?;
+    let stage = paths.stage();
+    let image = paths.image(arch);
+    let left = xtask::Leftover {
+        stage: stage.symlink_metadata().is_ok(),
+        image: image.symlink_metadata().is_ok(),
+    };
+    xtask::execute(&xtask::dmg_steps(&paths.bundle(), &stage, &image, left))?;
+    xtask::mounted(&image, &paths.mount_point(), xtask::check_volume)?;
+    println!("Made {}", image.display());
     Ok(())
 }
 

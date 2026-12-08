@@ -361,6 +361,8 @@ pub enum Step {
     RemoveFile(PathBuf),
     /// Remove a folder and everything in it.
     RemoveDir(PathBuf),
+    /// Remove a folder, which must be empty, as `rmdir` does.
+    RemoveEmptyDir(PathBuf),
     /// Run a program, which must exit with status 0.
     Command {
         program: PathBuf,
@@ -401,6 +403,7 @@ impl Step {
             Self::Symlink { link, target } => io(std::os::unix::fs::symlink(target, link)),
             Self::RemoveFile(path) => io(std::fs::remove_file(path)),
             Self::RemoveDir(path) => io(std::fs::remove_dir_all(path)),
+            Self::RemoveEmptyDir(path) => io(std::fs::remove_dir(path)),
             Self::Command { program, args } => {
                 let status = Command::new(program)
                     .args(args)
@@ -447,6 +450,7 @@ impl fmt::Display for Step {
             ),
             Self::RemoveFile(path) => write!(f, "rm {}", shown(path.as_os_str())),
             Self::RemoveDir(path) => write!(f, "rm -r {}", shown(path.as_os_str())),
+            Self::RemoveEmptyDir(path) => write!(f, "rmdir {}", shown(path.as_os_str())),
             Self::Command { program, args } => {
                 write!(f, "{}", shown(program.as_os_str()))?;
                 args.iter().try_for_each(|arg| write!(f, " {}", shown(arg)))
@@ -595,10 +599,41 @@ pub fn dmg_steps(bundle: &Path, stage: &Path, image: &Path, left: Leftover) -> V
     steps
 }
 
-/// Attaches the disk image at `image` read-only, hidden from Finder, at
-/// `mount_point`, which must not be there yet; runs `check` on the mounted
-/// volume; and ejects it whatever the check found. The error is the check's,
-/// the eject's, or both.
+/// The steps that attach the disk image at `image` read-only, hidden from
+/// Finder, at `mount_point`: the folder first, as `diskutil image attach`
+/// on macOS 26 mounts only on a folder that is there.
+pub fn attach_steps(image: &Path, mount_point: &Path) -> Vec<Step> {
+    vec![
+        Step::CreateDir(mount_point.to_path_buf()),
+        Step::command(
+            DISKUTIL,
+            [
+                OsStr::new("image"),
+                OsStr::new("attach"),
+                OsStr::new("--readOnly"),
+                OsStr::new("--nobrowse"),
+                OsStr::new("--mountPoint"),
+                mount_point.as_os_str(),
+                image.as_os_str(),
+            ],
+        ),
+    ]
+}
+
+/// The steps that eject the volume mounted at `mount_point`, then remove the
+/// folder, which `diskutil eject` leaves when [`attach_steps`] made it.
+pub fn eject_steps(mount_point: &Path) -> Vec<Step> {
+    vec![
+        Step::command(DISKUTIL, [OsStr::new("eject"), mount_point.as_os_str()]),
+        Step::RemoveEmptyDir(mount_point.to_path_buf()),
+    ]
+}
+
+/// Attaches the disk image at `image` at `mount_point`, which must not be
+/// there yet ([`attach_steps`]); runs `check` on the mounted volume; and
+/// ejects it whatever the check found, leaving no folder ([`eject_steps`]).
+/// An attach that fails removes the folder it made. The error is the
+/// check's, the eject's, or both.
 pub fn mounted<T>(
     image: &Path,
     mount_point: &Path,
@@ -611,23 +646,17 @@ pub fn mounted<T>(
              there, eject it with `{DISKUTIL} eject {shown}`, else remove it"
         ));
     }
-    execute(&[Step::command(
-        DISKUTIL,
-        [
-            OsStr::new("image"),
-            OsStr::new("attach"),
-            OsStr::new("--readOnly"),
-            OsStr::new("--nobrowse"),
-            OsStr::new("--mountPoint"),
-            mount_point.as_os_str(),
-            image.as_os_str(),
-        ],
-    )])?;
+    if let Err(error) = execute(&attach_steps(image, mount_point)) {
+        if mount_point.symlink_metadata().is_err() {
+            return Err(error);
+        }
+        return match execute(&[Step::RemoveEmptyDir(mount_point.to_path_buf())]) {
+            Ok(()) => Err(error),
+            Err(remove) => Err(format!("{error}; then {remove}")),
+        };
+    }
     let checked = check(mount_point);
-    let ejected = execute(&[Step::command(
-        DISKUTIL,
-        [OsStr::new("eject"), mount_point.as_os_str()],
-    )]);
+    let ejected = execute(&eject_steps(mount_point));
     match (checked, ejected) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
@@ -2186,6 +2215,10 @@ mod tests {
             "mkdir -p /d"
         );
         assert_eq!(
+            Step::RemoveEmptyDir(PathBuf::from("/a b")).to_string(),
+            "rmdir '/a b'"
+        );
+        assert_eq!(
             Step::SetMode {
                 path: PathBuf::from("/a b"),
                 mode: 0o755
@@ -2346,11 +2379,41 @@ mod tests {
             std::fs::read_link(&link).expect("a link"),
             Path::new("/Applications")
         );
+        let error = Step::RemoveEmptyDir(folder.clone())
+            .execute()
+            .expect_err("rmdir leaves a folder that holds files");
+        assert!(error.contains("not empty"), "{error}");
+        assert!(file.exists(), "nothing in it was removed");
         execute(&[
             Step::RemoveFile(file.clone()),
             Step::RemoveDir(dir.path().join("a")),
         ])
         .expect("the removals run");
         assert!(!dir.path().join("a").exists());
+        let empty = dir.path().join("empty");
+        execute(&[
+            Step::CreateDir(empty.clone()),
+            Step::RemoveEmptyDir(empty.clone()),
+        ])
+        .expect("an empty folder is removed");
+        assert!(!empty.exists());
+    }
+
+    #[test]
+    fn an_image_is_attached_on_a_folder_made_first_and_the_folder_removed_after() {
+        let shown =
+            |steps: Vec<Step>| -> Vec<String> { steps.iter().map(ToString::to_string).collect() };
+        assert_eq!(
+            shown(attach_steps(Path::new("/w/i.dmg"), Path::new("/w/mount"))),
+            [
+                "mkdir -p /w/mount",
+                "/usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint \
+                 /w/mount /w/i.dmg",
+            ]
+        );
+        assert_eq!(
+            shown(eject_steps(Path::new("/w/mount"))),
+            ["/usr/sbin/diskutil eject /w/mount", "rmdir /w/mount"]
+        );
     }
 }

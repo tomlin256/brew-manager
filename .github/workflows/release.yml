@@ -1,0 +1,46 @@
+# The disk image, built on macOS from the code it is for: attached to a GitHub
+# Release when one is published, or kept as the run's artifact when the
+# workflow is run by hand, to try a build before a release.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - name: Disk image of the release's tag
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: cargo --locked xtask dmg --tag "$TAG"
+      - name: Disk image
+        if: github.event_name != 'release'
+        run: cargo --locked xtask dmg
+      - name: Attach it to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" target/dmg/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Keep it as the run's artifact
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/dmg/*.dmg
+          archive: false
+          if-no-files-found: error

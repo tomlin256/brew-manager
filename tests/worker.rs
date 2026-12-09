@@ -19,6 +19,7 @@ use brew_manager::brew::{Kind, Timeouts};
 use brew_manager::relations::{Key, Relations};
 use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
 use brew_manager::schedule::Trigger;
+use brew_manager::search::{Listed, Query, Search};
 use brew_manager::status::Status;
 use brew_manager::worker::{self, Clock, Input, Stopper};
 use std::path::{Path, PathBuf};
@@ -35,7 +36,11 @@ fn fixtures() -> PathBuf {
 /// and `brew install --dry-run`; and for `brew upgrade --yes` and
 /// `brew install --yes`, `fail`, the kind option (`--formula` or `--cask`)
 /// whose run fails, and `run_block`, a FIFO that a blocked run writes its
-/// pids to (`""` for none).
+/// pids to (`""` for none); for `brew search -- TEXT` and
+/// `brew search --formula -- TEXT`, `search` and `search_formula`, the
+/// fixtures they print (`""` for none: nothing found), and `search_block`, a
+/// FIFO that a blocked search writes its pids to; and for `brew info` with
+/// names, `found`, the fixture it prints, and `found_exit`.
 struct Stand<'a> {
     json: &'a str,
     exit: u8,
@@ -45,6 +50,11 @@ struct Stand<'a> {
     dry_run_exit: u8,
     fail: &'a str,
     run_block: &'a str,
+    search: &'a str,
+    search_formula: &'a str,
+    search_block: &'a str,
+    found: &'a str,
+    found_exit: u8,
 }
 
 const EMPTY: Stand<'static> = Stand {
@@ -56,6 +66,11 @@ const EMPTY: Stand<'static> = Stand {
     dry_run_exit: 0,
     fail: "",
     run_block: "",
+    search: "",
+    search_formula: "",
+    search_block: "",
+    found: "",
+    found_exit: 0,
 };
 
 /// Outdated packages that `info-installed.json` lists, some needing others.
@@ -69,16 +84,22 @@ const RELATED: Stand<'static> = Stand {
 /// set the environment of the process it runs in.
 fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     let brew = dir.join("brew");
-    let info = if stand.info.is_empty() {
-        String::new()
-    } else {
-        fixtures().join(stand.info).display().to_string()
+    let fixture = |name: &str| {
+        if name.is_empty() {
+            String::new()
+        } else {
+            fixtures().join(name).display().to_string()
+        }
     };
+    let (info, search) = (fixture(stand.info), fixture(stand.search));
+    let (search_formula, found) = (fixture(stand.search_formula), fixture(stand.found));
     let script = format!(
         "#!/bin/sh\nFAKE_BREW_JSON='{}' FAKE_BREW_EXIT={} FAKE_BREW_STDERR='{}' \
          FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
          FAKE_BREW_DRY_RUN_EXIT={} FAKE_BREW_FAIL='{}' FAKE_BREW_RUN_BLOCK='{}' \
-         FAKE_BREW_LOG='{}' exec '{}' \"$@\"\n",
+         FAKE_BREW_SEARCH='{search}' FAKE_BREW_SEARCH_FORMULA='{search_formula}' \
+         FAKE_BREW_SEARCH_BLOCK='{}' FAKE_BREW_INFO_FOUND='{found}' \
+         FAKE_BREW_INFO_FOUND_EXIT={} FAKE_BREW_LOG='{}' exec '{}' \"$@\"\n",
         fixtures().join(stand.json).display(),
         stand.exit,
         stand.stderr,
@@ -86,6 +107,8 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
         stand.dry_run_exit,
         stand.fail,
         stand.run_block,
+        stand.search_block,
+        stand.found_exit,
         dir.join("runs").display(),
         fixtures().join("fake-brew").display()
     );
@@ -288,6 +311,8 @@ enum Heard {
     Checked(Trigger, Option<PathBuf>),
     /// A notification was posted with this text.
     Alert(String),
+    /// A search ended.
+    Searched(Search),
     /// A plan's dry-runs ended.
     Planned(Plan),
     /// A line of an upgrade's or install's output.
@@ -329,6 +354,12 @@ impl worker::Observer for Record {
     fn alert(&mut self, text: &str) {
         self.heard
             .send(Heard::Alert(text.to_owned()))
+            .expect("the test is listening");
+    }
+
+    fn searched(&mut self, search: &Search) {
+        self.heard
+            .send(Heard::Searched(search.clone()))
             .expect("the test is listening");
     }
 
@@ -1289,5 +1320,352 @@ fn a_stop_chosen_before_an_upgrade_starts_holds_for_it_alone() {
         3,
         "the start's check and one after each upgrade"
     );
+    assert_none_refused(dir.path());
+}
+
+fn query(text: &str) -> Query {
+    Query::new(text).expect("a query")
+}
+
+/// The runs of `brew search`, and of `brew info` with names, in the log of
+/// the stand-in in `dir`, each with its `HOMEBREW_NO_AUTO_UPDATE`.
+fn search_runs(dir: &Path) -> Vec<String> {
+    log(dir)
+        .into_iter()
+        .filter(|run| {
+            run.starts_with("search ")
+                || run.starts_with("info --json=v2 --formula ")
+                || run.starts_with("info --json=v2 --cask ")
+        })
+        .collect()
+}
+
+fn searches(heard: &[Heard]) -> Vec<&Search> {
+    heard
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Searched(search) => Some(search),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the one search in `heard`, for `text`, listed of each kind: how
+/// many `brew search` listed, and the names of the packages described.
+fn found_by<'a>(heard: &'a [Heard], text: &str) -> [(usize, Vec<&'a str>); 2] {
+    let [search] = searches(heard)[..] else {
+        panic!("not one search: {heard:#?}");
+    };
+    assert_eq!(search.query, query(text));
+    let results = search
+        .result
+        .as_ref()
+        .unwrap_or_else(|reason| panic!("the search failed: {reason}"));
+    let names = |listed: &'a Listed| {
+        let names = listed.packages.iter().map(|p| p.name.as_str()).collect();
+        (listed.count, names)
+    };
+    [names(&results.formulae), names(&results.casks)]
+}
+
+/// Why the one search in `heard` failed.
+fn failure(heard: &[Heard]) -> &str {
+    let [search] = searches(heard)[..] else {
+        panic!("not one search: {heard:#?}");
+    };
+    search
+        .result
+        .as_ref()
+        .err()
+        .unwrap_or_else(|| panic!("the search did not fail: {search:#?}"))
+}
+
+/// The formulae and casks of `info-found.json`, in its order.
+const FORMULAE_FOUND: [&str; 3] = ["arrayfire", "gh", "go"];
+const CASKS_FOUND: [&str; 5] = [
+    "firefox",
+    "firefox@nightly",
+    "claude",
+    "firebase-admin",
+    "firefly-shimmer",
+];
+
+/// `info --json=v2 KIND NAMES | HOMEBREW_NO_AUTO_UPDATE=1`, as the stand-in
+/// logs it.
+fn info_run(kind: &str, names: &str) -> String {
+    format!("info --json=v2 {kind} {names} | HOMEBREW_NO_AUTO_UPDATE=1")
+}
+
+#[test]
+fn a_search_runs_brew_search_then_brew_info_for_each_kind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-fire.txt",
+            found: "info-found.json",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query(" fire "))]);
+    assert_eq!(
+        found_by(&heard, "fire"),
+        [(6, FORMULAE_FOUND.to_vec()), (16, CASKS_FOUND.to_vec())]
+    );
+    assert_eq!(
+        search_runs(dir.path()),
+        [
+            "search -- fire | HOMEBREW_NO_AUTO_UPDATE=1".to_owned(),
+            info_run(
+                "--formula",
+                "arrayfire firebase-cli firefly firefoxpwa fuego-firestore nifi-registry"
+            ),
+            info_run(
+                "--cask",
+                "firealpaca firebase-admin firebird-emu firecamp firefly-iota-desktop \
+                 firefly-shimmer firefox firefox@beta firefox@developer-edition firefox@esr \
+                 firefox@nightly firestorm fireworks firezone font-palemonasmufi-regular \
+                 spitfire-audio"
+            ),
+        ]
+    );
+    assert_eq!(
+        runs(dir.path()),
+        1,
+        "the start's check, and none for a search"
+    );
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn a_search_describes_100_of_each_kind_the_named_one_first_and_counts_all() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-go.txt",
+            found: "info-found.json",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("go"))]);
+    assert_eq!(
+        found_by(&heard, "go"),
+        [(248, FORMULAE_FOUND.to_vec()), (167, CASKS_FOUND.to_vec())]
+    );
+    let runs = search_runs(dir.path());
+    let names = |run: &str, kind: &str| -> Vec<String> {
+        let start = format!("info --json=v2 {kind} ");
+        let names = run
+            .strip_prefix(&start)
+            .and_then(|run| run.strip_suffix(" | HOMEBREW_NO_AUTO_UPDATE=1"))
+            .unwrap_or_else(|| panic!("not a {kind} info run: {run}"));
+        names.split(' ').map(str::to_owned).collect()
+    };
+    let [_, formulae, casks] = &runs[..] else {
+        panic!("not a search and two info runs: {runs:?}");
+    };
+    let formulae = names(formulae, "--formula");
+    assert_eq!(formulae.len(), 100);
+    assert_eq!(formulae[0], "go", "go, 81st in brew's list, comes first");
+    assert_eq!(names(casks, "--cask").len(), 100);
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn one_group_with_the_same_names_from_brew_search_formula_is_formulae() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-wget.txt",
+            search_formula: "search-wget.txt",
+            found: "info-found.json",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("wget"))]);
+    assert_eq!(
+        found_by(&heard, "wget"),
+        [(3, FORMULAE_FOUND.to_vec()), (0, Vec::new())]
+    );
+    assert_eq!(
+        search_runs(dir.path()),
+        [
+            "search -- wget | HOMEBREW_NO_AUTO_UPDATE=1".to_owned(),
+            "search --formula -- wget | HOMEBREW_NO_AUTO_UPDATE=1".to_owned(),
+            info_run("--formula", "wget wget2 wgetpaste"),
+        ]
+    );
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn one_group_that_brew_search_formula_finds_nothing_of_is_casks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-wget.txt",
+            found: "info-found.json",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("wget"))]);
+    assert_eq!(
+        found_by(&heard, "wget"),
+        [(0, Vec::new()), (3, CASKS_FOUND.to_vec())]
+    );
+    assert_eq!(
+        search_runs(dir.path()),
+        [
+            "search -- wget | HOMEBREW_NO_AUTO_UPDATE=1".to_owned(),
+            "search --formula -- wget | HOMEBREW_NO_AUTO_UPDATE=1".to_owned(),
+            info_run("--cask", "wget wget2 wgetpaste"),
+        ]
+    );
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn one_group_that_brew_search_formula_lists_otherwise_fails_the_search() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-wget.txt",
+            search_formula: "search-fire.txt",
+            found: "info-found.json",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("wget"))]);
+    assert_eq!(
+        failure(&heard),
+        "brew search --formula -- wget does not list wget, so the kind of what it found is \
+         unknown"
+    );
+    assert_eq!(search_runs(dir.path()).len(), 2, "no brew info runs");
+}
+
+#[test]
+fn a_search_that_finds_nothing_gives_brews_error_and_runs_nothing_more() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("zzqqxx"))]);
+    assert_eq!(
+        failure(&heard),
+        "brew exited with status 1\nError: No formulae or casks found for \"zzqqxx\"."
+    );
+    assert_eq!(
+        search_runs(dir.path()),
+        ["search -- zzqqxx | HOMEBREW_NO_AUTO_UPDATE=1"]
+    );
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn search_output_that_does_not_parse_fails_naming_its_line() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "not-json.txt",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("outdatd"))]);
+    assert_eq!(
+        failure(&heard),
+        "brew printed output that does not parse: line 1: \"Error: Unknown command: \
+         outdatd\" is not a package name"
+    );
+    assert_eq!(search_runs(dir.path()).len(), 1, "nothing more runs");
+}
+
+#[test]
+fn a_failing_brew_info_fails_the_search() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-fire.txt",
+            found: "info-found.json",
+            found_exit: 1,
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("fire"))]);
+    assert_eq!(
+        failure(&heard),
+        "brew info failed: brew exited with status 1\nError: the info failed"
+    );
+    assert_eq!(
+        search_runs(dir.path()).len(),
+        2,
+        "the casks' brew info does not run"
+    );
+}
+
+#[test]
+fn brew_info_output_that_does_not_parse_fails_the_search() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-fire.txt",
+            found: "not-json.txt",
+            ..EMPTY
+        },
+    );
+    let heard = run_worker(dir.path(), &brew, &[Input::Search(query("fire"))]);
+    assert_eq!(
+        failure(&heard),
+        "brew info failed: brew printed output that does not parse: expected value at line 1 \
+         column 1"
+    );
+}
+
+#[test]
+fn cancel_ends_a_blocked_search_as_cancelled() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fifo = dir.path().join("pids");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            search: "search-fire.txt",
+            search_block: fifo.to_str().expect("a UTF-8 path"),
+            ..EMPTY
+        },
+    );
+    let (heard_tx, heard) = mpsc::channel();
+    let (input_tx, input_rx) = mpsc::channel();
+    let observer = Record {
+        heard: heard_tx,
+        alerts_from: NEVER,
+        checks: 0,
+    };
+    let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
+    input_tx
+        .send(Input::Search(query("fire")))
+        .expect("the worker is listening");
+    // Opening the FIFO waits for the search to block.
+    let pids = std::fs::read_to_string(&fifo).expect("read the FIFO");
+    assert_eq!(
+        pids.split_whitespace().count(),
+        2,
+        "the stand-in wrote {pids:?}"
+    );
+    worker.canceller().cancel();
+    drop(input_tx);
+    worker.join().expect("the worker thread ends cleanly");
+    let heard: Vec<Heard> = heard.try_iter().collect();
+    assert_eq!(failure(&heard), "cancelled; brew was ended by signal 15");
+    assert_eq!(search_runs(dir.path()).len(), 1, "nothing more runs");
     assert_none_refused(dir.path());
 }

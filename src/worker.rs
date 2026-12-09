@@ -7,25 +7,27 @@
 // full license information.
 // =============================================================================
 
-//! Running brew: one check as the app and `--check-once` both run it, and
-//! the worker thread that runs checks when [`Schedule`] says, and plans,
-//! upgrades and installs when asked.
+//! Running brew: one check as the app and `--check-once` both run it, one
+//! search, and the worker thread that runs checks when [`Schedule`] says,
+//! and searches, plans, upgrades and installs when asked.
 //!
-//! The thread reads its inputs from a channel and runs each check, plan,
-//! upgrade and install itself, one at a time, so an upgrade or install never
-//! meets a check and inputs sent while brew runs wait for it to end. Each
-//! input about checks carries the wall clock time it was sent at, which is
-//! what the schedule goes by.
+//! The thread reads its inputs from a channel and runs each check, search,
+//! plan, upgrade and install itself, one at a time, so an upgrade or install
+//! never meets a check and inputs sent while brew runs wait for it to end.
+//! Each input about checks carries the wall clock time it was sent at, which
+//! is what the schedule goes by.
 
 use crate::alerts;
-use crate::brew::{self, Group, Package, Run, RunError, Timeouts};
+use crate::brew::{self, Group, Kind, Package, Run, RunError, Timeouts};
 use crate::config::{self, Config};
 use crate::log_file;
 use crate::relations::{self, Relations};
 use crate::request::{Batch, Ended, Plan, Ran, Request};
 use crate::schedule::{Schedule, Trigger};
+use crate::search::{self, Listed, Names, Query, Results, Search};
 use crate::status::Status;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -129,6 +131,78 @@ fn brew_for(settings: &Settings) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
+/// One search for `query` with `brew`, each run under `timeouts`:
+/// `brew search -- TEXT`; when that prints one group of names,
+/// `brew search --formula -- TEXT`, which tells their kind; then
+/// `brew info --json=v2` for the names of each kind that [`search::kept`]
+/// keeps. `started` gets each run's process group as soon as brew starts, so
+/// the caller can cancel it.
+pub fn search(
+    brew: &Path,
+    query: &Query,
+    timeouts: Timeouts,
+    mut started: impl FnMut(Group),
+) -> Result<Results, String> {
+    let stdout = start(search::search_command(brew, query), &mut started)
+        .and_then(|run| run.wait(timeouts))
+        .and_then(brew::utf8)
+        .map_err(|error| error.to_string())?;
+    let names =
+        search::parse_names(&stdout).map_err(|error| RunError::Output(error).to_string())?;
+    let (formulae, casks) = match names {
+        Names::Both { formulae, casks } => (formulae, casks),
+        Names::OneKind(names) => {
+            let exited = start(search::kind_command(brew, query), &mut started)
+                .and_then(|run| run.wait_exited(timeouts))
+                .map_err(|error| error.to_string())?;
+            match search::kind_of(&names, query, &exited)? {
+                Kind::Formula => (names, Vec::new()),
+                Kind::Cask => (Vec::new(), names),
+            }
+        }
+    };
+    Ok(Results {
+        formulae: listed(brew, query, Kind::Formula, formulae, timeouts, &mut started)?,
+        casks: listed(brew, query, Kind::Cask, casks, timeouts, &mut started)?,
+    })
+}
+
+/// What a search for `query` found of `kind`: the count of all `names`, and
+/// the ones [`search::kept`], as `brew info --json=v2` describes them. No
+/// `brew info` runs when there are none.
+fn listed(
+    brew: &Path,
+    query: &Query,
+    kind: Kind,
+    names: Vec<String>,
+    timeouts: Timeouts,
+    started: &mut impl FnMut(Group),
+) -> Result<Listed, String> {
+    let (kept, count) = search::kept(names, query);
+    if kept.is_empty() {
+        return Ok(Listed {
+            count,
+            packages: Vec::new(),
+        });
+    }
+    let failed = |error: RunError| format!("brew info failed: {error}");
+    let json = start(search::info_command(brew, kind, &kept), started)
+        .and_then(|run| run.wait(timeouts))
+        .and_then(brew::utf8)
+        .map_err(failed)?;
+    let packages =
+        search::parse_info(&json, kind).map_err(|error| failed(RunError::Output(error)))?;
+    Ok(Listed { count, packages })
+}
+
+/// Starts `command`, handing `started` its process group as soon as brew
+/// starts.
+fn start(command: Command, started: &mut impl FnMut(Group)) -> Result<Run, RunError> {
+    let run = Run::start(command)?;
+    started(run.group());
+    Ok(run)
+}
+
 /// The relations among `packages`, from `brew info --json=v2 --installed`
 /// under `timeouts`, or why there are none.
 fn relations_of(
@@ -161,6 +235,9 @@ pub enum Input {
     /// The observer can post alerts from this time on: macOS has just
     /// allowed notifications.
     AlertsAllowed(SystemTime),
+    /// Search Homebrew: [`search`]. [`Observer::searched`] hears what it
+    /// found.
+    Search(Query),
     /// Ask Homebrew what this request would do: `brew upgrade --dry-run` or
     /// `brew install --dry-run` for each kind. [`Observer::planned`] hears
     /// the answer.
@@ -222,6 +299,9 @@ pub trait Observer: Send + 'static {
     /// [`Observer::alerts_on`].
     fn alert(&mut self, _text: &str) {}
 
+    /// A search ended: what it found, or why it failed.
+    fn searched(&mut self, _search: &Search) {}
+
     /// The dry-runs of an [`Input::Plan`] ended.
     fn planned(&mut self, _plan: &Plan) {}
 
@@ -278,9 +358,9 @@ impl Worker {
 pub struct Canceller(Arc<Mutex<Option<Group>>>);
 
 impl Canceller {
-    /// Sends SIGTERM to the brew of the running check or plan, if one is
-    /// running: what Quit does. An upgrade's or install's brew is left to its
-    /// [`Stopper`].
+    /// Sends SIGTERM to the brew of the running check, search or plan, if one
+    /// is running: what Quit does. An upgrade's or install's brew is left to
+    /// its [`Stopper`].
     pub fn cancel(&self) {
         if let Some(group) = lock(&self.0).as_ref() {
             group.terminate();
@@ -391,6 +471,10 @@ fn run(
                 schedule.alerts_allowed(at);
                 input_time = input_time.max(at);
             }
+            Ok(Input::Search(query)) => {
+                let search = run_search(settings, query, running, now);
+                observer.searched(&search);
+            }
             Ok(Input::Plan(request)) => {
                 let plan = run_plan(settings, request, running, now);
                 observer.planned(&plan);
@@ -429,6 +513,34 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
     };
     set(None);
     outcome
+}
+
+/// A search for `query` with the brew a check would run, under the check's
+/// time limits, each brew's process group in `running` while it runs; logs
+/// how it ended. `now` is the time on the input clock.
+fn run_search(
+    settings: &Settings,
+    query: Query,
+    running: &Mutex<Option<Group>>,
+    now: SystemTime,
+) -> Search {
+    let set = |group| *lock(running) = group;
+    let result = brew_for(settings)
+        .and_then(|brew| search(&brew, &query, settings.timeouts, |group| set(Some(group))));
+    set(None);
+    let search = Search { query, result };
+    log_file::write(&search_log_line(time_on(settings.clock, now), &search));
+    search
+}
+
+/// The log line for `search`, which ended at `at` (UTC): what it ran, then
+/// how many of each kind it found, or why it failed.
+fn search_log_line(at: SystemTime, search: &Search) -> String {
+    let ended = match &search.result {
+        Ok(results) => results.summary(),
+        Err(reason) => format!("failed: {}", one_line(reason)),
+    };
+    run_log_line(at, &search.query.search_text(), &ended)
 }
 
 /// The dry-runs for `request`, formulae first, under the check's time
@@ -727,6 +839,31 @@ mod tests {
                 "brew exited with status 1\nError: x".to_owned()
             )),
             "failed: brew exited with status 1 | Error: x"
+        );
+    }
+
+    #[test]
+    fn search_log_lines_say_what_ran_and_what_it_found() {
+        let query = Query::new("fire").expect("a query");
+        let mut results = Results::default();
+        results.formulae.count = 6;
+        results.casks.count = 16;
+        let found = Search {
+            query: query.clone(),
+            result: Ok(results),
+        };
+        assert_eq!(
+            search_log_line(at(0), &found),
+            "1970-01-01T00:00:00Z brew search -- fire: 6 formulae, 16 casks"
+        );
+        let failed = Search {
+            query,
+            result: Err("brew info failed: brew exited with status 1\nError: x".to_owned()),
+        };
+        assert_eq!(
+            search_log_line(at(0), &failed),
+            "1970-01-01T00:00:00Z brew search -- fire: failed: brew info failed: brew exited \
+             with status 1 | Error: x"
         );
     }
 

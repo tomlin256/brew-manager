@@ -8,8 +8,9 @@
 // =============================================================================
 
 //! `brew::Run` with the stand-in `brew` (`tests/fixtures/fake-brew`) as a real
-//! process: exit statuses, output apart and as lines, the time limits, cancelling
-//! its group, and the session it runs in.
+//! process: exit statuses, output apart and as lines, how brew exited whatever
+//! its status, the time limits, cancelling its group, and the session it runs
+//! in.
 //!
 //! A blocked stand-in writes its pids to a FIFO once its child has started,
 //! so a test knows the run is under way without sleeping or polling.
@@ -142,6 +143,37 @@ fn exit_1_fails_with_the_status_and_the_last_5_stderr_lines() {
         error.to_string(),
         "brew exited with status 1\nthree\nfour\nfive\nsix\nseven"
     );
+}
+
+#[test]
+fn wait_exited_gives_a_failing_brews_status_stdout_and_stderr() {
+    let json = fixtures().join("outdated-empty.json");
+    let mut command = fake_brew();
+    command
+        .env("FAKE_BREW_JSON", &json)
+        .env("FAKE_BREW_STDERR", "Error: one\nError: two")
+        .env("FAKE_BREW_EXIT", "1");
+    let run = Run::start(command).unwrap_or_else(|e| panic!("the stand-in did not start: {e}"));
+    let exited = run.wait_exited(NEVER).expect("brew exited by itself");
+    assert_eq!(exited.status.code(), Some(1));
+    assert_eq!(
+        exited.stdout,
+        std::fs::read(&json).expect("read the fixture")
+    );
+    assert_eq!(exited.stderr, ["Error: one", "Error: two"]);
+}
+
+#[test]
+fn wait_exited_still_fails_a_cancelled_run() {
+    let blocked = start_blocked(&[]);
+    let group = blocked.run.group();
+    let waiting = thread::spawn(move || blocked.run.wait_exited(NEVER));
+    group.terminate();
+    let result = waiting.join().expect("the run's thread");
+    let Err(RunError::Cancelled(status)) = result else {
+        panic!("not cancelled: {result:?}");
+    };
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
 }
 
 #[test]

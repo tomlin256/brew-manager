@@ -7,12 +7,14 @@
 // full license information.
 // =============================================================================
 
-//! The one test that runs the real Homebrew. `HOMEBREW_NO_AUTO_UPDATE=1`
-//! keeps it from updating Homebrew or refreshing its API data; `outdated`
-//! and `info` change nothing else.
+//! The two tests that run the real Homebrew. `HOMEBREW_NO_AUTO_UPDATE=1`
+//! keeps them from updating Homebrew or refreshing its API data;
+//! `outdated`, `search` and `info` change nothing else.
 
 use brew_manager::brew::{self, Run, Timeouts};
 use brew_manager::relations;
+use brew_manager::search::Query;
+use brew_manager::worker;
 use std::path::Path;
 use std::process::Command;
 
@@ -42,4 +44,23 @@ fn real_brew_outdated_and_info_exit_0_and_parse() {
     // Every outdated package must be listed, or this fails naming it.
     let json = brew::utf8(stdout(relations::info_command(brew))).unwrap_or_else(|e| panic!("{e}"));
     relations::parse(&json, &packages).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn real_brew_search_and_info_exit_0_and_parse() {
+    let brew = Path::new(brew::BREW_PATHS[0]);
+    assert!(
+        brew.is_file(),
+        "this test runs the real Homebrew at {}, which is missing",
+        brew.display()
+    );
+    // Each of the search's runs sets HOMEBREW_NO_AUTO_UPDATE=1 itself.
+    let query = Query::new("wget").expect("a query");
+    let results =
+        worker::search(brew, &query, Timeouts::DEFAULT, |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    let first = results.formulae.packages.first().expect("a formula");
+    assert_eq!(first.name, "wget", "{results:#?}");
+    assert!(!first.version.is_empty(), "{first:?}");
+    assert!(!first.description.is_empty(), "{first:?}");
+    assert!(results.formulae.count >= results.formulae.packages.len());
 }

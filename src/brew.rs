@@ -493,7 +493,24 @@ impl Run {
     /// after that, the run stops waiting and the threads reading them are
     /// left to end when the pipes close.
     pub fn wait(self, timeouts: Timeouts) -> Result<Vec<u8>, RunError> {
-        self.finish(timeouts, &mut |_| {})
+        self.finish(timeouts, &mut |_| {})?.succeeded()
+    }
+
+    /// Waits for a run started with [`Run::start`] as [`Run::wait`] does, but
+    /// a status other than 0 is no failure: returns how brew exited, with
+    /// what it printed. It fails only as [`Run::wait`] fails for a run that
+    /// timed out, was cancelled, or could not be read.
+    pub fn wait_exited(self, timeouts: Timeouts) -> Result<Exited, RunError> {
+        let Finished {
+            status,
+            stdout,
+            stderr,
+        } = self.finish(timeouts, &mut |_| {})?;
+        Ok(Exited {
+            status,
+            stdout: stdout.map_err(RunError::Io)?,
+            stderr,
+        })
     }
 
     /// Waits for a run started with [`Run::start_lines`] as [`Run::wait`]
@@ -506,14 +523,15 @@ impl Run {
         timeouts: Timeouts,
         mut line: impl FnMut(&str),
     ) -> Result<(), RunError> {
-        self.finish(timeouts, &mut line).map(|_| ())
+        self.finish(timeouts, &mut line)?.succeeded().map(|_| ())
     }
 
+    /// Waits as [`Run::wait`] says, to brew's end.
     fn finish(
         mut self,
         timeouts: Timeouts,
         line: &mut dyn FnMut(&str),
-    ) -> Result<Vec<u8>, RunError> {
+    ) -> Result<Finished, RunError> {
         let mut stdout = None;
         let mut stderr = None;
         let mut exited = None;
@@ -588,13 +606,42 @@ impl Run {
         let stderr = stderr
             .unwrap_or_else(|| Ok(Vec::new()))
             .map_err(RunError::Io)?;
-        if !status.success() {
-            return Err(RunError::Exit { status, stderr });
-        }
-        stdout
-            .unwrap_or_else(|| Ok(Vec::new()))
-            .map_err(RunError::Io)
+        Ok(Finished {
+            status,
+            stdout: stdout.unwrap_or_else(|| Ok(Vec::new())),
+            stderr,
+        })
     }
+}
+
+/// A run waited for to its end: brew's exit status, its stdout as read, and
+/// its stderr's last lines.
+struct Finished {
+    status: ExitStatus,
+    stdout: io::Result<Vec<u8>>,
+    stderr: Vec<String>,
+}
+
+impl Finished {
+    /// The stdout if brew exited 0; otherwise the failure, with the stderr.
+    fn succeeded(self) -> Result<Vec<u8>, RunError> {
+        if !self.status.success() {
+            return Err(RunError::Exit {
+                status: self.status,
+                stderr: self.stderr,
+            });
+        }
+        self.stdout.map_err(RunError::Io)
+    }
+}
+
+/// How brew exited by itself: its status, what it printed on stdout, and
+/// the last lines it wrote on stderr.
+#[derive(Debug)]
+pub struct Exited {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<String>,
 }
 
 impl Drop for Run {

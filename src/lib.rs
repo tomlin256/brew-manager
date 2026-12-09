@@ -22,6 +22,7 @@ pub mod menu_model;
 pub mod relations;
 pub mod request;
 pub mod schedule;
+pub mod search;
 pub mod status;
 pub mod sys;
 pub mod watch;

@@ -17,6 +17,9 @@
 #   upgrade --yes --formula|--cask NAME...
 #   install --dry-run --formula|--cask NAME...
 #   install --yes --formula|--cask NAME...
+#   search -- TEXT
+#   search --formula -- TEXT
+#   info --json=v2 --formula|--cask NAME...
 #
 # where no NAME starts with `-`. For any run:
 #
@@ -24,12 +27,31 @@
 #                          file; an upgrade's or install's line adds " |" and its
 #                          SUDO_ASKPASS, HOMEBREW_NO_AUTO_UPDATE and
 #                          HOMEBREW_NO_ENV_HINTS as NAME=VALUE, VALUE `-` for
-#                          unset, and a refused run's is "refused: ARGS"
+#                          unset, a search's, or an info's with names, adds
+#                          " |" and its HOMEBREW_NO_AUTO_UPDATE, and a
+#                          refused run's is "refused: ARGS"
 #
 # For `info --json=v2 --installed`:
 #
 #   FAKE_BREW_INFO_JSON    prints this file on stdout
 #   FAKE_BREW_INFO_EXIT    exits with this status (default 0)
+#
+# For `search -- TEXT` and `search --formula -- TEXT`, which, with no file
+# to print, write `Error: No formulae or casks found for "TEXT".` on stderr
+# and exit 1, as brew does when nothing matches:
+#
+#   FAKE_BREW_SEARCH       prints this file on stdout for `search -- TEXT`
+#   FAKE_BREW_SEARCH_FORMULA
+#                          prints this file on stdout for
+#                          `search --formula -- TEXT`
+#   FAKE_BREW_SEARCH_BLOCK as FAKE_BREW_BLOCK below, in place of the output
+#
+# For `info --json=v2 --formula|--cask NAME...`:
+#
+#   FAKE_BREW_INFO_FOUND   prints this file on stdout
+#   FAKE_BREW_INFO_FOUND_EXIT
+#                          exits with this status (default 0), having written
+#                          "Error: the info failed" on stderr if it is not 0
 #
 # For `upgrade --dry-run` and `install --dry-run`, which print "Would upgrade
 # --formula NAME..." (or install, or --cask) on stdout:
@@ -75,7 +97,7 @@ refuse() {
   if [ -n "$FAKE_BREW_LOG" ]; then
     echo "refused: $*" >> "$FAKE_BREW_LOG"
   fi
-  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_RUN_BLOCK"; do
+  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_RUN_BLOCK" "$FAKE_BREW_SEARCH_BLOCK"; do
     if [ -n "$fifo" ]; then
       echo "unexpected arguments: $*" > "$fifo"
     fi
@@ -106,6 +128,13 @@ if [ $# -eq 2 ] && [ "$1" = outdated ] && [ "$2" = --json=v2 ]; then
   command=outdated
 elif [ $# -eq 3 ] && [ "$1" = info ] && [ "$2" = --json=v2 ] && [ "$3" = --installed ]; then
   command=info
+elif [ $# -ge 4 ] && [ "$1" = info ] && [ "$2" = --json=v2 ] &&
+  { [ "$3" = --formula ] || [ "$3" = --cask ]; }; then
+  command=found
+elif [ $# -eq 3 ] && [ "$1" = search ] && [ "$2" = -- ]; then
+  command=search
+elif [ $# -eq 4 ] && [ "$1" = search ] && [ "$2" = --formula ] && [ "$3" = -- ]; then
+  command=search-formula
 elif [ $# -ge 4 ] && { [ "$1" = upgrade ] || [ "$1" = install ]; } &&
   { [ "$2" = --dry-run ] || [ "$2" = --yes ]; } &&
   { [ "$3" = --formula ] || [ "$3" = --cask ]; }; then
@@ -150,6 +179,49 @@ if [ "$1" = upgrade ] || [ "$1" = install ]; then
   fi
   echo "==> $did $kind"
   exit 0
+fi
+
+if [ "$command" = search ] || [ "$command" = search-formula ]; then
+  if [ -n "$FAKE_BREW_LOG" ]; then
+    echo "$* | HOMEBREW_NO_AUTO_UPDATE=${HOMEBREW_NO_AUTO_UPDATE--}" >> "$FAKE_BREW_LOG"
+  fi
+  if [ -n "$FAKE_BREW_SEARCH_BLOCK" ]; then
+    block "$FAKE_BREW_SEARCH_BLOCK"
+  fi
+  if [ "$command" = search ]; then
+    text=$3
+    found=$FAKE_BREW_SEARCH
+  else
+    text=$4
+    found=$FAKE_BREW_SEARCH_FORMULA
+  fi
+  if [ -z "$found" ]; then
+    echo "Error: No formulae or casks found for \"$text\"." >&2
+    exit 1
+  fi
+  cat "$found"
+  exit 0
+fi
+
+if [ "$command" = found ]; then
+  kind=$3
+  shift 3
+  for name in "$@"; do
+    case "$name" in
+      -*) refuse info --json=v2 "$kind" "$@" ;;
+    esac
+  done
+  if [ -n "$FAKE_BREW_LOG" ]; then
+    echo "info --json=v2 $kind $* | HOMEBREW_NO_AUTO_UPDATE=${HOMEBREW_NO_AUTO_UPDATE--}" \
+      >> "$FAKE_BREW_LOG"
+  fi
+  if [ -n "$FAKE_BREW_INFO_FOUND" ]; then
+    cat "$FAKE_BREW_INFO_FOUND"
+  fi
+  if [ "${FAKE_BREW_INFO_FOUND_EXIT:-0}" != 0 ]; then
+    echo "Error: the info failed" >&2
+  fi
+  exit "${FAKE_BREW_INFO_FOUND_EXIT:-0}"
 fi
 
 if [ -n "$FAKE_BREW_LOG" ]; then

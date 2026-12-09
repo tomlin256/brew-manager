@@ -11,6 +11,7 @@
 //! bundle identifier may use it: it raises an exception in one without, such
 //! as the bare binary that `cargo run` starts.
 
+use crate::log_file;
 use crate::worker::utc;
 use block2::RcBlock;
 use objc2::runtime::Bool;
@@ -144,7 +145,7 @@ impl Notifier {
 }
 
 fn log(line: &str) {
-    eprintln!("{} {line}", utc(SystemTime::now()));
+    log_file::write(&format!("{} {line}", utc(SystemTime::now())));
 }
 
 #[cfg(test)]

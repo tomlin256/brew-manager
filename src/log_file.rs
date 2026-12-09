@@ -7,20 +7,35 @@
 // full license information.
 // =============================================================================
 
-//! The log file, `~/Library/Logs/brew-manager.log`. The app logs to stderr.
+//! The log file, `~/Library/Logs/brew-manager.log`, and the app's log lines,
+//! which go to stderr through [`write`].
+//!
 //! The agent that `cargo xtask install` writes has launchd send stderr to
 //! this file; when Finder, `open` or Login Items start the app, stderr is the
-//! null device, and [`redirect_if_null`] sends it to this file instead.
+//! null device, and [`start`] sends it to this file instead. Either way
+//! `start` records the file's path, and [`write`] then makes the log again
+//! before a line if it was removed, moved or replaced while the app ran. Run
+//! from a terminal or with stderr on a pipe, the app logs there, and nothing
+//! is recorded.
 
 use crate::sys;
+use crate::worker::utc;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::SystemTime;
 
 /// The log file, under the home folder.
 pub const LOG: &str = "Library/Logs/brew-manager.log";
+
+/// What the first line of a log made again says, after its time stamp.
+pub const MADE_AGAIN: &str = "log file made again: the one before was removed or moved";
+
+/// The log file's path, once [`start`] has found stderr on it.
+static RECORDED: OnceLock<PathBuf> = OnceLock::new();
 
 /// The log file under `home`.
 pub fn path(home: &Path) -> PathBuf {
@@ -32,6 +47,18 @@ pub fn is_null_device(file: &File) -> io::Result<bool> {
     let null = std::fs::metadata("/dev/null")?;
     let metadata = file.metadata()?;
     Ok(metadata.file_type().is_char_device() && metadata.rdev() == null.rdev())
+}
+
+/// Whether `file` is open on the file at `path`: the same device and inode,
+/// a symlink at `path` followed. Nothing at `path` is `false`; any other
+/// failure to look at `path` is the error.
+pub fn is_file_at(file: &impl AsFd, path: &Path) -> io::Result<bool> {
+    let open = File::from(file.as_fd().try_clone_to_owned()?).metadata()?;
+    match std::fs::metadata(path) {
+        Ok(at) => Ok(at.dev() == open.dev() && at.ino() == open.ino()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Opens the log file at `path` for appending, making it, and its folder,
@@ -56,10 +83,61 @@ pub fn redirect_if_null(home: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Readies the app's log, once, at its start: sends stderr to the log file
+/// under `home` if it is the null device (see [`redirect_if_null`]), then,
+/// if stderr is the file at that path, records the path, so that [`write`]
+/// keeps the log there, and returns it. Otherwise, as when stderr is a
+/// terminal or a pipe, or the log could not be opened, it records nothing
+/// and returns `None`; so does a second call.
+pub fn start(home: &Path) -> Option<PathBuf> {
+    // A failure leaves stderr where it was, which the check below then finds
+    // is not the log file.
+    let _ = redirect_if_null(home);
+    let path = path(home);
+    if !is_file_at(&io::stderr(), &path).unwrap_or(false) {
+        return None;
+    }
+    RECORDED.set(path.clone()).ok().map(|()| path)
+}
+
+/// Points `stderr` at a log file at `path` again unless it is still open on
+/// the file there, as after that file was removed, moved or replaced. The
+/// log is opened as [`open`] opens it, and gets a first line saying it was
+/// made again, stamped `now`, before `stderr` is pointed at it. Returns
+/// whether it made the log again; on an error, `stderr` is as it was.
+pub fn reopen_if_moved(stderr: &impl AsFd, path: &Path, now: SystemTime) -> io::Result<bool> {
+    if is_file_at(stderr, path)? {
+        return Ok(false);
+    }
+    let mut log = open(path)?;
+    log.write_all(format!("{} {MADE_AGAIN}\n", utc(now)).as_bytes())?;
+    sys::redirect(&log, stderr)?;
+    Ok(true)
+}
+
+/// Writes `line`, and a newline, to the log, as `eprintln!` does, which test
+/// harnesses capture. Once [`start`] has recorded the log file's path, it
+/// first makes the log again there if it was removed, moved or replaced (see
+/// [`reopen_if_moved`]); if it cannot, the line goes where stderr is. It
+/// holds stderr's lock throughout, so no other thread's line comes between
+/// the two, and no two threads make the log again at once.
+#[allow(clippy::print_stderr, reason = "the one place that prints a log line")]
+pub fn write(line: &str) {
+    let stderr = io::stderr();
+    let _locked = stderr.lock();
+    if let Some(path) = RECORDED.get() {
+        // The log is where a failure would be reported, so a log that cannot
+        // be made again leaves the line to go where stderr is.
+        let _ = reopen_if_moved(&stderr, path, SystemTime::now());
+    }
+    eprintln!("{line}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::fd::OwnedFd;
+    use std::time::Duration;
 
     #[test]
     fn the_log_is_under_library_logs() {
@@ -71,7 +149,6 @@ mod tests {
 
     #[test]
     fn the_log_and_its_folder_are_made_then_appended_to() {
-        use std::io::Write as _;
         let dir = tempfile::tempdir().expect("temp dir");
         let log = path(dir.path());
         open(&log)
@@ -104,5 +181,158 @@ mod tests {
         assert!(!is_null_device(&pipe).expect("fstat succeeds"), "a pipe");
         let zero = File::open("/dev/zero").expect("open /dev/zero");
         assert!(!is_null_device(&zero).expect("fstat succeeds"), "/dev/zero");
+    }
+
+    /// A log, as [`open`] makes it, under a temporary home, and a file open
+    /// on it that stands in for stderr.
+    struct Logged {
+        home: tempfile::TempDir,
+        log: PathBuf,
+        stderr: File,
+    }
+
+    impl Logged {
+        fn new() -> Self {
+            let home = tempfile::tempdir().expect("temp dir");
+            let log = path(home.path());
+            let stderr = open(&log).expect("the log is made");
+            Self { home, log, stderr }
+        }
+
+        /// Writes `text` through the stand-in for stderr.
+        fn write(&mut self, text: &str) {
+            self.stderr
+                .write_all(text.as_bytes())
+                .expect("the write succeeds");
+        }
+
+        /// Moves the log aside, to `moved.log` in the home folder, and
+        /// returns that path.
+        fn moved(&self) -> PathBuf {
+            let moved = self.home.path().join("moved.log");
+            std::fs::rename(&self.log, &moved).expect("the log is moved");
+            moved
+        }
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).expect("read the file")
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// 2026-12-09T10:00:00Z, and the made-again line stamped then.
+    const T: u64 = 1_796_810_400;
+    const MADE_AGAIN_AT_T: &str =
+        "2026-12-09T10:00:00Z log file made again: the one before was removed or moved\n";
+
+    #[test]
+    fn a_file_is_at_the_path_it_was_opened_at_directly_or_through_a_symlink() {
+        let logged = Logged::new();
+        assert!(is_file_at(&logged.stderr, &logged.log).expect("stat succeeds"));
+        let link = logged.home.path().join("link.log");
+        std::os::unix::fs::symlink(&logged.log, &link).expect("a symlink");
+        assert!(is_file_at(&logged.stderr, &link).expect("stat succeeds"));
+    }
+
+    #[test]
+    fn another_file_a_pipe_and_nothing_are_not_at_the_path() {
+        let logged = Logged::new();
+        let other = File::create(logged.home.path().join("other.log")).expect("a file");
+        assert!(
+            !is_file_at(&other, &logged.log).expect("stat succeeds"),
+            "a file"
+        );
+        let (reader, _writer) = io::pipe().expect("a pipe");
+        assert!(
+            !is_file_at(&reader, &logged.log).expect("stat succeeds"),
+            "a pipe"
+        );
+        let nothing = logged.home.path().join("nothing.log");
+        assert!(
+            !is_file_at(&logged.stderr, &nothing).expect("no error"),
+            "nothing"
+        );
+    }
+
+    #[test]
+    fn a_file_removed_or_moved_is_no_longer_at_its_path() {
+        let logged = Logged::new();
+        let moved = logged.moved();
+        assert!(
+            !is_file_at(&logged.stderr, &logged.log).expect("no error"),
+            "moved"
+        );
+        assert!(
+            is_file_at(&logged.stderr, &moved).expect("stat succeeds"),
+            "its new path"
+        );
+        std::fs::remove_file(&moved).expect("the log is removed");
+        assert!(
+            !is_file_at(&logged.stderr, &moved).expect("no error"),
+            "removed"
+        );
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_looked_at_is_an_error() {
+        let logged = Logged::new();
+        let below_a_file = logged.log.join("below");
+        let error = is_file_at(&logged.stderr, &below_a_file).expect_err("ENOTDIR");
+        assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR), "{error}");
+    }
+
+    #[test]
+    fn the_log_still_at_its_path_is_left_alone() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        assert!(!reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("no error"));
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), "one\ntwo\n");
+    }
+
+    #[test]
+    fn a_log_removed_is_made_again_and_written_after_its_first_line() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        std::fs::remove_file(&logged.log).expect("the log is removed");
+        assert!(reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("made again"));
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), format!("{MADE_AGAIN_AT_T}two\n"));
+    }
+
+    #[test]
+    fn a_log_moved_keeps_its_lines_and_gets_no_more() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        let moved = logged.moved();
+        assert!(reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("made again"));
+        logged.write("two\n");
+        assert_eq!(read(&moved), "one\n");
+        assert_eq!(read(&logged.log), format!("{MADE_AGAIN_AT_T}two\n"));
+    }
+
+    #[test]
+    fn a_log_removed_with_its_folder_is_made_again_in_a_new_folder() {
+        let mut logged = Logged::new();
+        let folder = logged.log.parent().expect("the log is in a folder");
+        std::fs::remove_dir_all(folder).expect("the folder is removed");
+        assert!(reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("made again"));
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), format!("{MADE_AGAIN_AT_T}two\n"));
+    }
+
+    #[test]
+    fn a_folder_at_the_path_is_an_error_and_lines_still_reach_the_log_before() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        let moved = logged.moved();
+        std::fs::create_dir(&logged.log).expect("a folder at the path");
+        let error = reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect_err("EISDIR");
+        assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+        logged.write("two\n");
+        assert_eq!(read(&moved), "one\ntwo\n");
     }
 }

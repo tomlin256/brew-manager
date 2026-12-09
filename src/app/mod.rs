@@ -23,6 +23,7 @@ pub mod notifications;
 pub mod time;
 pub mod window;
 
+use crate::log_file;
 use crate::menu_model;
 use crate::status::Status;
 use crate::upgrade::{self, Plan, Upgraded};
@@ -66,6 +67,11 @@ impl Ui {
         menu::render(&self.menu, &entries, &self.target, mtm);
         self.upgrades.set_status(status);
     }
+}
+
+/// Logs `line`, stamped with the time now.
+fn log(line: &str) {
+    log_file::write(&format!("{} {line}", worker::utc(SystemTime::now())));
 }
 
 /// Runs `work` on the main queue with the app's AppKit objects, once they
@@ -121,7 +127,7 @@ impl Observer for AppObserver {
 
     fn checked(&mut self, outcome: &Outcome) {
         if let Some(line) = self.follower.checked(outcome) {
-            eprintln!("{} {line}", worker::utc(SystemTime::now()));
+            log(&line);
         }
     }
 
@@ -156,14 +162,10 @@ pub fn run(settings: Settings) {
         let _ = allowed.send(Input::AlertsAllowed(SystemTime::now()));
     });
     if notifier.is_none() {
-        eprintln!(
-            "{} {}",
-            worker::utc(SystemTime::now()),
-            notifications::NO_BUNDLE
-        );
+        log(notifications::NO_BUNDLE);
     }
     if settings.askpass.is_none() {
-        eprintln!("{} {}", worker::utc(SystemTime::now()), upgrade::NO_ASKPASS);
+        log(upgrade::NO_ASKPASS);
     }
     let observer = AppObserver {
         follower: Follower::new(inputs.clone()),

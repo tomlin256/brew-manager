@@ -21,6 +21,7 @@
 //! The whole prefix is not watched: a service writing under `var/` (a
 //! database) would wake the app on every write.
 
+use crate::log_file;
 use crate::worker::{Input, Outcome, utc};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 use std::io;
@@ -232,7 +233,7 @@ impl Follower {
         let inputs = self.inputs.clone();
         let watch = Watch::new(prefix.clone(), move |change| {
             if let Some(line) = log_line(&change) {
-                eprintln!("{} {line}", utc(SystemTime::now()));
+                log_file::write(&format!("{} {line}", utc(SystemTime::now())));
             }
             // A send fails only once the worker has ended.
             let _ = inputs.send(Input::HomebrewChanged(SystemTime::now()));

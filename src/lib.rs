@@ -10,6 +10,9 @@
 //! The parts of brew-manager that the binary, its tests and the bundle tasks
 //! share. The binary (`src/main.rs`) parses the command line and runs them.
 
+// Log lines go through `log_file::write`, which keeps the log at its path.
+#![deny(clippy::print_stderr)]
+
 pub mod alerts;
 pub mod app;
 pub mod brew;

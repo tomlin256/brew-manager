@@ -24,7 +24,7 @@ pub mod time;
 pub mod window;
 
 use crate::log_file;
-use crate::menu_model;
+use crate::menu_model::{self, Log};
 use crate::status::Status;
 use crate::upgrade::{self, Plan, Upgraded};
 use crate::watch::Follower;
@@ -37,8 +37,10 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSMenu, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSString};
 use std::cell::OnceCell;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::SystemTime;
 use time::LocalTime;
@@ -50,6 +52,9 @@ struct Ui {
     target: Retained<menu::Target>,
     upgrades: window::Upgrades,
     time: LocalTime,
+    /// Where the app writes its log, which decides whether the menu has
+    /// Open Log.
+    log: Log,
 }
 
 thread_local! {
@@ -63,7 +68,7 @@ impl Ui {
             button.setImage(menu::symbol_image(icon.symbol).as_deref());
             button.setTitle(&NSString::from_str(icon.badge));
         }
-        let entries = menu_model::entries(status, SystemTime::now(), &self.time);
+        let entries = menu_model::entries(status, SystemTime::now(), &self.time, self.log);
         menu::render(&self.menu, &entries, &self.target, mtm);
         self.upgrades.set_status(status);
     }
@@ -72,6 +77,39 @@ impl Ui {
 /// Logs `line`, stamped with the time now.
 fn log(line: &str) {
     log_file::write(&format!("{} {line}", worker::utc(SystemTime::now())));
+}
+
+/// Brings the app to the front, as for its window or an alert of its own.
+pub fn activate(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let sonoma = NSOperatingSystemVersion {
+        majorVersion: 14,
+        minorVersion: 0,
+        patchVersion: 0,
+    };
+    if NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(sonoma) {
+        app.activate();
+    } else {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+/// What Open Log does: opens the log at `path` in the app macOS opens `.log`
+/// files with, making it again first if it was removed or moved (see
+/// [`log_file::show`]). When it cannot, the app comes to the front with an
+/// alert that says why.
+fn open_log(path: &Path, mtm: MainThreadMarker) {
+    let shown = log_file::show(
+        io::stderr().lock(),
+        path,
+        SystemTime::now(),
+        menu::open_in_app,
+    );
+    if let Err(reason) = shown {
+        activate(mtm);
+        menu::log_alert(&reason, mtm).runModal();
+    }
 }
 
 /// Runs `work` on the main queue with the app's AppKit objects, once they
@@ -143,11 +181,14 @@ impl Observer for AppObserver {
 }
 
 /// Runs the menu bar app, with no Dock icon, until Quit ends the process.
+/// `log_path` is the log file's path when stderr is on it, as
+/// [`log_file::start`] returns it: the menu then has Open Log, which opens
+/// it.
 ///
 /// # Panics
 ///
 /// If called off the main thread, or more than once.
-pub fn run(settings: Settings) {
+pub fn run(settings: Settings, log_path: Option<PathBuf>) {
     let mtm = MainThreadMarker::new().expect("the app runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -179,7 +220,17 @@ pub fn run(settings: Settings) {
         window::Sheets::Show,
         move || NSApplication::sharedApplication(mtm).terminate(None),
     );
-    let target = menu::Target::new(mtm, inputs, upgrades.clone());
+    let logs_to = if log_path.is_some() {
+        Log::File
+    } else {
+        Log::Elsewhere
+    };
+    let target = menu::Target::new(mtm, inputs, upgrades.clone(), move || {
+        // Without a log file the menu has no Open Log.
+        if let Some(path) = &log_path {
+            open_log(path, mtm);
+        }
+    });
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
         button.setImagePosition(NSCellImagePosition::ImageLeft);
@@ -192,6 +243,7 @@ pub fn run(settings: Settings) {
         target,
         upgrades,
         time: LocalTime::new(),
+        log: logs_to,
     };
     ui.render(&Status::default(), mtm);
     UI.with(|cell| {

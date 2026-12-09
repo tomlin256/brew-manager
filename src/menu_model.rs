@@ -21,6 +21,7 @@
 //! Upgrade…                    ⌘U   enabled while an unpinned package is
 //!                                  outdated or an upgrade runs
 //! Check Now                   ⌘R
+//! Open Log                    ⌘L   only while the app writes its log file
 //! Quit Brew Manager           ⌘Q
 //! ```
 
@@ -57,7 +58,18 @@ pub enum Action {
     /// Opens the upgrade window.
     Upgrade,
     CheckNow,
+    /// Opens the log file in the app that opens `.log` files.
+    OpenLog,
     Quit,
+}
+
+/// Where the app writes its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Log {
+    /// To its log file, which Open Log opens.
+    File,
+    /// Elsewhere, as to a terminal or a pipe: the menu has no Open Log.
+    Elsewhere,
 }
 
 /// A menu entry.
@@ -141,8 +153,8 @@ pub fn icon(status: &Status) -> Icon {
     }
 }
 
-/// The menu for `status` at `now`.
-pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat) -> Vec<Entry> {
+/// The menu for `status` at `now`, with Open Log when `log` is the log file.
+pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut info = |text: &str| {
         let lines = wrap(text, LINE_WIDTH).into_iter();
@@ -204,6 +216,9 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat) -> Vec<E
         Action::CheckNow,
         'r',
     )));
+    if log == Log::File {
+        entries.push(Entry::Item(Item::action("Open Log", Action::OpenLog, 'l')));
+    }
     entries.push(Entry::Item(Item::action(
         "Quit Brew Manager",
         Action::Quit,
@@ -373,8 +388,29 @@ mod tests {
         ]
     }
 
+    /// The menu of an app that writes its log file.
     fn menu(status: &Status) -> Vec<Entry> {
-        entries(status, at(12, 0), &FakeTime)
+        entries(status, at(12, 0), &FakeTime, Log::File)
+    }
+
+    /// A status in each state the menu shows: before any check, up to date,
+    /// with updates, after a failed check, and during an upgrade.
+    fn every_state() -> [(&'static str, Status); 5] {
+        let failed = Status {
+            failure: Some("no network".to_owned()),
+            ..good(mixed(), at(10, 31))
+        };
+        let upgrading = Status {
+            upgrading: true,
+            ..good(mixed(), at(10, 31))
+        };
+        [
+            ("before any check", Status::default()),
+            ("up to date", good(vec![], at(10, 31))),
+            ("with updates", good(mixed(), at(10, 31))),
+            ("failed", failed),
+            ("upgrading", upgrading),
+        ]
     }
 
     /// The titles of the entries, with "---" for a separator.
@@ -455,6 +491,7 @@ mod tests {
                 "---",
                 "Upgrade…",
                 "Check Now",
+                "Open Log",
                 "Quit Brew Manager",
             ]
         );
@@ -513,6 +550,7 @@ mod tests {
                 "---",
                 "Upgrade…",
                 "Check Now",
+                "Open Log",
                 "Quit Brew Manager"
             ]
         );
@@ -538,6 +576,7 @@ mod tests {
                 "---",
                 "Upgrade…",
                 "Check Now",
+                "Open Log",
                 "Quit Brew Manager"
             ]
         );
@@ -569,6 +608,7 @@ mod tests {
                 "---",
                 "Upgrade…",
                 "Check Now",
+                "Open Log",
                 "Quit Brew Manager",
             ]
         );
@@ -587,6 +627,7 @@ mod tests {
                 "---",
                 "Upgrade…",
                 "Check Now",
+                "Open Log",
                 "Quit Brew Manager"
             ]
         );
@@ -613,6 +654,45 @@ mod tests {
             (quit.action, quit.key, quit.enabled),
             (Some(Action::Quit), Some('q'), true)
         );
+    }
+
+    #[test]
+    fn open_log_comes_between_check_now_and_quit_enabled_in_every_state() {
+        for (state, status) in every_state() {
+            let entries = menu(&status);
+            let titles = titles(&entries);
+            let index = |title: &str| {
+                titles
+                    .iter()
+                    .position(|t| t == title)
+                    .unwrap_or_else(|| panic!("{state}: no {title:?} in {titles:?}"))
+            };
+            assert_eq!(
+                (index("Check Now") + 1, index("Open Log") + 1),
+                (index("Open Log"), index("Quit Brew Manager")),
+                "{state}: {titles:?}"
+            );
+            let open_log = item(&entries, "Open Log");
+            assert_eq!(
+                (open_log.action, open_log.key, open_log.enabled),
+                (Some(Action::OpenLog), Some('l'), true),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_log_elsewhere_the_menu_has_no_open_log() {
+        for (state, status) in every_state() {
+            let mut expected = menu(&status);
+            expected
+                .retain(|entry| !matches!(entry, Entry::Item(item) if item.title == "Open Log"));
+            assert_eq!(
+                entries(&status, at(12, 0), &FakeTime, Log::Elsewhere),
+                expected,
+                "{state}"
+            );
+        }
     }
 
     #[test]

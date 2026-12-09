@@ -25,18 +25,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBorderType, NSButton, NSColor, NSControl, NSControlSize,
-    NSControlStateValue, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSModalResponse, NSOutlineView, NSOutlineViewDataSource,
-    NSOutlineViewDelegate, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
-    NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
+    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType,
+    NSButton, NSColor, NSControl, NSControlSize, NSControlStateValue, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontAttributeName,
+    NSFontWeightRegular, NSForegroundColorAttributeName, NSModalResponse, NSOutlineView,
+    NSOutlineViewDataSource, NSOutlineViewDelegate, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSScrollView, NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSAttributedString, NSAttributedStringKey, NSDictionary, NSInteger, NSObject,
-    NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSAttributedString, NSAttributedStringKey, NSDictionary, NSInteger, NSObject, NSPoint, NSRange,
+    NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -347,18 +346,7 @@ impl Upgrades {
 
     /// Brings the app and the window to the front.
     pub fn show(&self) {
-        let app = NSApplication::sharedApplication(self.0.mtm);
-        let sonoma = NSOperatingSystemVersion {
-            majorVersion: 14,
-            minorVersion: 0,
-            patchVersion: 0,
-        };
-        if NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(sonoma) {
-            app.activate();
-        } else {
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
-        }
+        crate::app::activate(self.0.mtm);
         self.0.views.window.makeKeyAndOrderFront(None);
     }
 

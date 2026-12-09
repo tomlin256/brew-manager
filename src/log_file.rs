@@ -14,9 +14,9 @@
 //! this file; when Finder, `open` or Login Items start the app, stderr is the
 //! null device, and [`start`] sends it to this file instead. Either way
 //! `start` records the file's path, and [`write`] then makes the log again
-//! before a line if it was removed, moved or replaced while the app ran. Run
-//! from a terminal or with stderr on a pipe, the app logs there, and nothing
-//! is recorded.
+//! before a line if it was removed, moved or replaced while the app ran, as
+//! [`show`] does before Open Log opens it. Run from a terminal or with
+//! stderr on a pipe, the app logs there, and nothing is recorded.
 
 use crate::sys;
 use crate::worker::utc;
@@ -115,6 +115,27 @@ pub fn reopen_if_moved(stderr: &impl AsFd, path: &Path, now: SystemTime) -> io::
     Ok(true)
 }
 
+/// Opens the log at `path` with `opener`, which says whether an app opened
+/// it, as Open Log does. First it makes the log again, as [`write`] does, if
+/// `stderr` is no longer open on the file at `path`; then it lets go of
+/// `stderr`, which may be a lock on it, before `opener` runs. The error is
+/// for the person who chose Open Log: the log's path, then what failed.
+pub fn show(
+    stderr: impl AsFd,
+    path: &Path,
+    now: SystemTime,
+    opener: impl FnOnce(&Path) -> bool,
+) -> Result<(), String> {
+    let made = reopen_if_moved(&stderr, path, now);
+    drop(stderr);
+    made.map_err(|error| format!("{}: {error}", path.display()))?;
+    if opener(path) {
+        Ok(())
+    } else {
+        Err(format!("{}: no app opened it", path.display()))
+    }
+}
+
 /// Writes `line`, and a newline, to the log, as `eprintln!` does, which test
 /// harnesses capture. Once [`start`] has recorded the log file's path, it
 /// first makes the log again there if it was removed, moved or replaced (see
@@ -127,7 +148,8 @@ pub fn write(line: &str) {
     let _locked = stderr.lock();
     if let Some(path) = RECORDED.get() {
         // The log is where a failure would be reported, so a log that cannot
-        // be made again leaves the line to go where stderr is.
+        // be made again leaves the line to go where stderr is; Open Log says
+        // why.
         let _ = reopen_if_moved(&stderr, path, SystemTime::now());
     }
     eprintln!("{line}");
@@ -136,7 +158,8 @@ pub fn write(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::OwnedFd;
+    use std::cell::Cell;
+    use std::os::fd::{BorrowedFd, OwnedFd};
     use std::time::Duration;
 
     #[test]
@@ -322,6 +345,81 @@ mod tests {
         assert!(reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("made again"));
         logged.write("two\n");
         assert_eq!(read(&logged.log), format!("{MADE_AGAIN_AT_T}two\n"));
+    }
+
+    /// A stand-in for stderr that records when it is let go of.
+    struct Held<'a> {
+        file: &'a File,
+        let_go: &'a Cell<bool>,
+    }
+
+    impl AsFd for Held<'_> {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.file.as_fd()
+        }
+    }
+
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.let_go.set(true);
+        }
+    }
+
+    #[test]
+    fn show_lets_go_of_stderr_then_opens_the_log_at_its_path() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        let let_go = Cell::new(false);
+        let held = Held {
+            file: &logged.stderr,
+            let_go: &let_go,
+        };
+        let mut opened = Vec::new();
+        let shown = show(held, &logged.log, at(T), |path| {
+            opened.push((path.to_owned(), let_go.get()));
+            true
+        });
+        assert_eq!(shown, Ok(()));
+        assert_eq!(opened, [(logged.log.clone(), true)]);
+        assert_eq!(read(&logged.log), "one\n", "not made again");
+    }
+
+    #[test]
+    fn show_makes_a_removed_log_again_before_it_opens_it() {
+        let mut logged = Logged::new();
+        std::fs::remove_file(&logged.log).expect("the log is removed");
+        let mut seen = None;
+        let shown = show(&logged.stderr, &logged.log, at(T), |path| {
+            seen = Some(read(path));
+            true
+        });
+        assert_eq!(shown, Ok(()));
+        assert_eq!(seen.as_deref(), Some(MADE_AGAIN_AT_T));
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), format!("{MADE_AGAIN_AT_T}two\n"));
+    }
+
+    #[test]
+    fn show_names_the_log_when_no_app_opened_it() {
+        let logged = Logged::new();
+        let shown = show(&logged.stderr, &logged.log, at(T), |_| false);
+        let expected = format!("{}: no app opened it", logged.log.display());
+        assert_eq!(shown, Err(expected));
+    }
+
+    #[test]
+    fn show_names_the_log_and_the_error_when_it_cannot_be_made_and_opens_nothing() {
+        let logged = Logged::new();
+        logged.moved();
+        std::fs::create_dir(&logged.log).expect("a folder at the path");
+        let mut opened = false;
+        let shown = show(&logged.stderr, &logged.log, at(T), |_| {
+            opened = true;
+            true
+        });
+        let expected = format!("{}: Is a directory (os error 21)", logged.log.display());
+        assert_eq!(shown, Err(expected));
+        assert!(!opened, "the opener ran");
     }
 
     #[test]

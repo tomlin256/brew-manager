@@ -8,8 +8,9 @@
 // =============================================================================
 
 //! AppKit objects for the menu model: `NSMenu` items from its entries, SF
-//! Symbol images, and the target that Upgrade…, Check Now and Quit send
-//! their actions to.
+//! Symbol images, the target that Upgrade…, Check Now, Open Log and Quit
+//! send their actions to, and the opening of a file in another app, with
+//! the alert for when Open Log cannot.
 
 use crate::app::window::Upgrades;
 use crate::menu_model::{Action, Entry};
@@ -17,16 +18,21 @@ use crate::worker::Input;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSImage, NSMenu, NSMenuItem};
-use objc2_foundation::{NSObject, NSString, ns_string};
+use objc2_app_kit::{NSAlert, NSImage, NSMenu, NSMenuItem, NSWorkspace};
+use objc2_foundation::{NSObject, NSString, NSURL, ns_string};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
-/// What the menu's target needs: where Check Now goes, and the upgrade
-/// window, which Upgrade… shows and which Quit goes through.
+/// What the alert says when Open Log cannot open the log.
+pub const LOG_ALERT: &str = "Brew Manager cannot open its log";
+
+/// What the menu's target needs: where Check Now goes, the upgrade window,
+/// which Upgrade… shows and which Quit goes through, and what Open Log does.
 pub struct TargetIvars {
     inputs: Sender<Input>,
     upgrades: Upgrades,
+    open_log: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -56,6 +62,13 @@ define_class!(
             self.ivars().upgrades.show();
         }
 
+        // SAFETY: `-(void)openLog:(id)sender`, the signature of a menu
+        // item's action.
+        #[unsafe(method(openLog:))]
+        fn open_log(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().open_log)();
+        }
+
         // SAFETY: `-(void)quit:(id)sender`, the signature of a menu item's
         // action.
         #[unsafe(method(quit:))]
@@ -69,10 +82,19 @@ define_class!(
 
 impl Target {
     /// A target that sends Check Now to `inputs`, shows `upgrades` on
-    /// Upgrade…, and quits through it, which asks first while an upgrade
-    /// runs.
-    pub fn new(mtm: MainThreadMarker, inputs: Sender<Input>, upgrades: Upgrades) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TargetIvars { inputs, upgrades });
+    /// Upgrade…, runs `open_log` on Open Log, and quits through `upgrades`,
+    /// which asks first while an upgrade runs.
+    pub fn new(
+        mtm: MainThreadMarker,
+        inputs: Sender<Input>,
+        upgrades: Upgrades,
+        open_log: impl Fn() + 'static,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TargetIvars {
+            inputs,
+            upgrades,
+            open_log: Box::new(open_log),
+        });
         // SAFETY: NSObject's `init` is its designated initializer, and the
         // ivars are set.
         unsafe { msg_send![super(this), init] }
@@ -84,8 +106,28 @@ pub fn selector(action: Action) -> Sel {
     match action {
         Action::Upgrade => sel!(upgrade:),
         Action::CheckNow => sel!(checkNow:),
+        Action::OpenLog => sel!(openLog:),
         Action::Quit => sel!(quit:),
     }
+}
+
+/// Opens the file at `path` in the app macOS opens its kind of file with,
+/// as a double click in Finder does, and brings that app to the front.
+/// Returns whether an app opened it. No test calls this: it would open the
+/// file on the Mac running the test.
+pub fn open_in_app(path: &Path) -> bool {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSWorkspace::sharedWorkspace().openURL(&url)
+}
+
+/// The alert Open Log shows when it cannot open the log: [`LOG_ALERT`],
+/// then `reason`, which says what failed, and OK.
+pub fn log_alert(reason: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(LOG_ALERT));
+    alert.setInformativeText(&NSString::from_str(reason));
+    alert.addButtonWithTitle(ns_string!("OK"));
+    alert
 }
 
 /// Replaces the items of `menu` with `entries`. Menus here never enable

@@ -42,3 +42,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `rust-toolchain.toml` pins the toolchain and the committed `Cargo.lock` pins the crates. A crate is added to a `Cargo.toml` only with Rob's go-ahead.
+
+## Release
+
+A release's disk image comes only from `.github/workflows/release.yml`, which builds it from the release's tag when the release is published; an image built on a Mac (`cargo xtask dmg`) is never attached to a release. The tag is `v` and `[workspace.package] version`, or the job fails before it builds.

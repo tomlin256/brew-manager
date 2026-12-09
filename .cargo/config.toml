@@ -1,3 +1,4 @@
-# `cargo xtask bundle`, `cargo xtask install`, `cargo xtask uninstall`.
+# `cargo xtask bundle`, `cargo xtask dmg`, `cargo xtask install`,
+# `cargo xtask uninstall`.
 [alias]
 xtask = "run --quiet --package xtask --"

@@ -7,10 +7,11 @@
 // full license information.
 // =============================================================================
 
-//! AppKit objects for the menu model: `NSMenu` items from its entries, SF
-//! Symbol images, the target that Upgrade…, Check Now, Open Log and Quit
-//! send their actions to, and the opening of a file in another app, with
-//! the alert for when Open Log cannot.
+//! AppKit objects for the menu model: `NSMenu` items from its entries, for
+//! the status item's menu and the app's main menu; SF Symbol images; the
+//! target that Upgrade…, Check Now, Open Log and Quit send their actions to;
+//! and the opening of a file in another app, with the alert for when Open
+//! Log cannot.
 
 use crate::app::window::Upgrades;
 use crate::menu_model::{Action, Entry};
@@ -101,13 +102,22 @@ impl Target {
     }
 }
 
-/// The selector an item with `action` sends to its target.
+/// The selector an item with `action` sends: to the menu's [`Target`], or,
+/// for an action [`Action::for_first_responder`], AppKit's own selector,
+/// to the first responder.
 pub fn selector(action: Action) -> Sel {
     match action {
         Action::Upgrade => sel!(upgrade:),
         Action::CheckNow => sel!(checkNow:),
         Action::OpenLog => sel!(openLog:),
         Action::Quit => sel!(quit:),
+        Action::Close => sel!(performClose:),
+        Action::Undo => sel!(undo:),
+        Action::Redo => sel!(redo:),
+        Action::Cut => sel!(cut:),
+        Action::Copy => sel!(copy:),
+        Action::Paste => sel!(paste:),
+        Action::SelectAll => sel!(selectAll:),
     }
 }
 
@@ -130,17 +140,55 @@ pub fn log_alert(reason: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
     alert
 }
 
-/// Replaces the items of `menu` with `entries`. Menus here never enable
-/// items by themselves: each item is enabled as its entry says.
+/// How a menu and its submenus enable their items.
+#[derive(Debug, Clone, Copy)]
+enum Enabling {
+    /// Each item as its entry says, whatever answers its action.
+    AsModelled,
+    /// By AppKit's validation, each time the menu opens or takes a key: an
+    /// item is enabled while something answers its action.
+    ByValidation,
+}
+
+/// Replaces the items of `menu`, the status item's menu, with `entries`.
+/// This menu never enables items by itself: each item is enabled as its
+/// entry says.
 pub fn render(menu: &NSMenu, entries: &[Entry], target: &Target, mtm: MainThreadMarker) {
-    menu.setAutoenablesItems(false);
+    fill(menu, entries, target, Enabling::AsModelled, mtm);
+}
+
+/// The app's main menu, from `entries`
+/// ([`main_menu`](crate::menu_model::main_menu)). Its menus enable their
+/// items by AppKit's validation, so Close is enabled only while a window is
+/// in front, and Copy only while what is in front can copy.
+pub fn main_menu(entries: &[Entry], target: &Target, mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    fill(&menu, entries, target, Enabling::ByValidation, mtm);
+    menu
+}
+
+/// Replaces the items of `menu` with `entries`, `menu` and its submenus
+/// enabling them as `enabling` says.
+fn fill(
+    menu: &NSMenu,
+    entries: &[Entry],
+    target: &Target,
+    enabling: Enabling,
+    mtm: MainThreadMarker,
+) {
+    menu.setAutoenablesItems(matches!(enabling, Enabling::ByValidation));
     menu.removeAllItems();
     for entry in entries {
-        menu.addItem(&item(entry, target, mtm));
+        menu.addItem(&item(entry, target, enabling, mtm));
     }
 }
 
-fn item(entry: &Entry, target: &Target, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+fn item(
+    entry: &Entry,
+    target: &Target,
+    enabling: Enabling,
+    mtm: MainThreadMarker,
+) -> Retained<NSMenuItem> {
     let Entry::Item(model) = entry else {
         return NSMenuItem::separatorItem(mtm);
     };
@@ -151,17 +199,27 @@ fn item(entry: &Entry, target: &Target, mtm: MainThreadMarker) -> Retained<NSMen
         item.setKeyEquivalent(&NSString::from_str(&key.to_string()));
     }
     if let Some(action) = model.action {
-        // SAFETY: `Target` implements each selector `selector` returns, with
-        // the signature of a menu item's action. A menu item does not
-        // retain its target: the app keeps `target` for as long as it runs.
-        unsafe {
-            item.setAction(Some(selector(action)));
-            item.setTarget(Some(target.as_ref()));
+        if action.for_first_responder() {
+            // SAFETY: with no target, AppKit sends the action to the first
+            // responder up the chain that implements it. For these actions
+            // `selector` returns AppKit's own selectors, which the views and
+            // windows that implement them take with the signature of a menu
+            // item's action, `-(void)…:(id)sender`.
+            unsafe { item.setAction(Some(selector(action))) };
+        } else {
+            // SAFETY: `Target` implements each selector `selector` returns
+            // for an action of the app's own, with the signature of a menu
+            // item's action. A menu item does not retain its target: the
+            // app keeps `target` for as long as it runs.
+            unsafe {
+                item.setAction(Some(selector(action)));
+                item.setTarget(Some(target.as_ref()));
+            }
         }
     }
     if let Some(entries) = &model.submenu {
         let submenu = NSMenu::new(mtm);
-        render(&submenu, entries, target, mtm);
+        fill(&submenu, entries, target, enabling, mtm);
         item.setSubmenu(Some(&submenu));
     }
     item

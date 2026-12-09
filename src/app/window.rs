@@ -13,8 +13,8 @@
 //! upgrade's output an `NSTextView`, and the chicken box and the question
 //! Quit asks during an upgrade are `NSAlert` sheets.
 
+use crate::request::{Plan, Ran};
 use crate::status::Status;
-use crate::upgrade::{Plan, Upgraded};
 use crate::window_model::{
     Button, Confirmation, Node, Phase, QUIT_INFORMATIVE, QUIT_QUESTION, QUIT_YES, Quit, Tick,
     Window,
@@ -402,7 +402,7 @@ impl Upgrades {
                 inner.stopper.replace(Some(stopper.clone()));
                 inner.views.output.setString(ns_string!(""));
                 // Fails only once the worker has ended, as the app does.
-                let _ = inner.inputs.send(Input::Upgrade(request, stopper));
+                let _ = inner.inputs.send(Input::Run(request, stopper));
             }
         } else {
             inner.model.borrow_mut().cancel();
@@ -410,17 +410,17 @@ impl Upgrades {
         inner.render();
     }
 
-    /// A line of the upgrade's output.
-    pub fn upgrade_output(&self, line: &str) {
+    /// A line of the run's output.
+    pub fn run_output(&self, line: &str) {
         let inner = &self.0;
         let dropped = inner.model.borrow_mut().output_line(line);
         inner.append_output(line, dropped);
     }
 
-    /// The upgrade ended. If Stop and Quit was chosen, the app quits.
-    pub fn upgraded(&self, upgraded: &Upgraded) {
+    /// The run ended. If Stop and Quit was chosen, the app quits.
+    pub fn ran(&self, ran: &Ran) {
         let inner = &self.0;
-        inner.model.borrow_mut().upgraded(upgraded);
+        inner.model.borrow_mut().ran(ran);
         inner.stopper.replace(None);
         inner.render();
         let quitting = inner.model.borrow().quitting();

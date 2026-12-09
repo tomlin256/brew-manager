@@ -25,8 +25,9 @@ pub mod window;
 
 use crate::log_file;
 use crate::menu_model::{self, Log};
+use crate::request::{self, Plan, Ran};
+use crate::schedule::Trigger;
 use crate::status::Status;
-use crate::upgrade::{self, Plan, Upgraded};
 use crate::watch::Follower;
 use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
 use dispatch2::DispatchQueue;
@@ -153,17 +154,17 @@ impl Observer for AppObserver {
         on_main(move |ui, _| ui.upgrades.planned(&plan));
     }
 
-    fn upgrade_output(&mut self, line: &str) {
+    fn run_output(&mut self, line: &str) {
         let line = line.to_owned();
-        on_main(move |ui, _| ui.upgrades.upgrade_output(&line));
+        on_main(move |ui, _| ui.upgrades.run_output(&line));
     }
 
-    fn upgraded(&mut self, upgraded: &Upgraded) {
-        let upgraded = upgraded.clone();
-        on_main(move |ui, _| ui.upgrades.upgraded(&upgraded));
+    fn ran(&mut self, ran: &Ran) {
+        let ran = ran.clone();
+        on_main(move |ui, _| ui.upgrades.ran(&ran));
     }
 
-    fn checked(&mut self, outcome: &Outcome) {
+    fn checked(&mut self, _trigger: Trigger, outcome: &Outcome) {
         if let Some(line) = self.follower.checked(outcome) {
             log(&line);
         }
@@ -206,7 +207,7 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         log(notifications::NO_BUNDLE);
     }
     if settings.askpass.is_none() {
-        log(upgrade::NO_ASKPASS);
+        log(request::NO_ASKPASS);
     }
     let observer = AppObserver {
         follower: Follower::new(inputs.clone()),

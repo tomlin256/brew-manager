@@ -8,23 +8,23 @@
 // =============================================================================
 
 //! Running brew: one check as the app and `--check-once` both run it, and
-//! the worker thread that runs checks when [`Schedule`] says, and plans and
-//! upgrades when asked.
+//! the worker thread that runs checks when [`Schedule`] says, and plans,
+//! upgrades and installs when asked.
 //!
-//! The thread reads its inputs from a channel and runs each check, plan and
-//! upgrade itself, one at a time, so an upgrade never meets a check and
-//! inputs sent while brew runs wait for it to end. Each input about checks
-//! carries the wall clock time it was sent at, which is what the schedule
-//! goes by.
+//! The thread reads its inputs from a channel and runs each check, plan,
+//! upgrade and install itself, one at a time, so an upgrade or install never
+//! meets a check and inputs sent while brew runs wait for it to end. Each
+//! input about checks carries the wall clock time it was sent at, which is
+//! what the schedule goes by.
 
 use crate::alerts;
 use crate::brew::{self, Group, Package, Run, RunError, Timeouts};
 use crate::config::{self, Config};
 use crate::log_file;
 use crate::relations::{self, Relations};
+use crate::request::{Batch, Ended, Plan, Ran, Request};
 use crate::schedule::{Schedule, Trigger};
 use crate::status::Status;
-use crate::upgrade::{Batch, Ended, Plan, Request, Upgraded};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -161,15 +161,16 @@ pub enum Input {
     /// The observer can post alerts from this time on: macOS has just
     /// allowed notifications.
     AlertsAllowed(SystemTime),
-    /// Ask Homebrew what upgrading these would do: `brew upgrade --dry-run`
-    /// for each kind. [`Observer::planned`] hears the answer.
+    /// Ask Homebrew what this request would do: `brew upgrade --dry-run` or
+    /// `brew install --dry-run` for each kind. [`Observer::planned`] hears
+    /// the answer.
     Plan(Request),
-    /// Upgrade these: `brew upgrade --yes` for each kind, then a check.
-    /// [`Observer::upgrade_output`] hears each line of brew's output, and
-    /// [`Observer::upgraded`] how each run ended. The [`Stopper`] stops this
-    /// upgrade alone, from when it is sent: while it waits behind a check
-    /// too.
-    Upgrade(Request, Stopper),
+    /// Do this request: `brew upgrade --yes` or `brew install --yes` for each
+    /// kind, then a check. [`Observer::run_output`] hears each line of brew's
+    /// output, and [`Observer::ran`] how each run ended. The [`Stopper`]
+    /// stops this request alone, from when it is sent: while it waits behind
+    /// a check too.
+    Run(Request, Stopper),
 }
 
 /// Where the worker thread's idea of the time comes from.
@@ -193,19 +194,20 @@ pub struct Settings {
     /// The limits on a check's runs of brew, and a plan's.
     pub timeouts: Timeouts,
     pub clock: Clock,
-    /// The sudo helper an upgrade gives brew as `SUDO_ASKPASS`; with none,
-    /// brew gets no `SUDO_ASKPASS`.
+    /// The sudo helper an upgrade or install gives brew as `SUDO_ASKPASS`;
+    /// with none, brew gets no `SUDO_ASKPASS`.
     pub askpass: Option<PathBuf>,
 }
 
 /// Hears from the worker thread, on that thread.
 pub trait Observer: Send + 'static {
-    /// The status changed: a check or an upgrade started or finished.
+    /// The status changed: a check, an upgrade or an install started or
+    /// finished.
     fn status(&mut self, status: &Status);
 
-    /// A check finished; called before [`Observer::status`] hears its
-    /// result.
-    fn checked(&mut self, _outcome: &Outcome) {}
+    /// A check, which `trigger` started, finished; called before
+    /// [`Observer::status`] hears its result.
+    fn checked(&mut self, _trigger: Trigger, _outcome: &Outcome) {}
 
     /// Whether alerts can be posted now: the app runs from its bundle and
     /// macOS allows its notifications. While they cannot, the worker neither
@@ -223,12 +225,13 @@ pub trait Observer: Send + 'static {
     /// The dry-runs of an [`Input::Plan`] ended.
     fn planned(&mut self, _plan: &Plan) {}
 
-    /// A line of the running upgrade's output, stdout and stderr merged.
-    fn upgrade_output(&mut self, _line: &str) {}
+    /// A line of the running upgrade's or install's output, stdout and
+    /// stderr merged.
+    fn run_output(&mut self, _line: &str) {}
 
-    /// An upgrade ended; called before [`Observer::status`] hears that it
-    /// has, and before the check that follows it.
-    fn upgraded(&mut self, _upgraded: &Upgraded) {}
+    /// An upgrade or install ended; called before [`Observer::status`] hears
+    /// that it has, and before the check that follows it.
+    fn ran(&mut self, _ran: &Ran) {}
 }
 
 /// Locks `mutex`, even if a thread panicked while holding it.
@@ -276,7 +279,7 @@ pub struct Canceller(Arc<Mutex<Option<Group>>>);
 
 impl Canceller {
     /// Sends SIGTERM to the brew of the running check or plan, if one is
-    /// running: what Quit does. An upgrade's brew is left to its
+    /// running: what Quit does. An upgrade's or install's brew is left to its
     /// [`Stopper`].
     pub fn cancel(&self) {
         if let Some(group) = lock(&self.0).as_ref() {
@@ -285,10 +288,10 @@ impl Canceller {
     }
 }
 
-/// Stops one upgrade: the one it is sent with in [`Input::Upgrade`]. A stop
-/// holds from when it is chosen, so one chosen while the upgrade waits
-/// behind a check keeps its brew from starting. A stopper equals only its
-/// clones, which stop the same upgrade.
+/// Stops one upgrade or install: the one it is sent with in [`Input::Run`].
+/// A stop holds from when it is chosen, so one chosen while the request
+/// waits behind a check keeps its brew from starting. A stopper equals only
+/// its clones, which stop the same request.
 #[derive(Debug, Clone, Default)]
 pub struct Stopper(Arc<Mutex<Stopping>>);
 
@@ -296,14 +299,14 @@ pub struct Stopper(Arc<Mutex<Stopping>>);
 struct Stopping {
     /// Whether Stop was chosen.
     stopped: bool,
-    /// The process group of the upgrade's running brew, if one is running.
+    /// The process group of the request's running brew, if one is running.
     group: Option<Group>,
 }
 
 impl Stopper {
-    /// Stops the upgrade: its running brew, if one is, gets SIGINT, as
+    /// Stops the request: its running brew, if one is, gets SIGINT, as
     /// Control-C sends in a terminal, so brew puts back what it was
-    /// replacing, and no further `brew upgrade` of it starts.
+    /// replacing, and no further run of it starts.
     pub fn stop(&self) {
         let mut stopping = lock(&self.0);
         stopping.stopped = true;
@@ -362,7 +365,7 @@ fn run(
                 schedule.set_interval(config.check_interval);
             }
             schedule.finished(outcome.result.is_ok(), finished);
-            observer.checked(&outcome);
+            observer.checked(trigger, &outcome);
             match outcome.result {
                 Ok(found) => status.succeeded(found.packages, found.relations, finished),
                 Err(reason) => status.failed(reason),
@@ -392,13 +395,14 @@ fn run(
                 let plan = run_plan(settings, request, running, now);
                 observer.planned(&plan);
             }
-            Ok(Input::Upgrade(request, stopper)) => {
-                status.upgrading = true;
+            Ok(Input::Run(request, stopper)) => {
+                let verb = request.verb();
+                status.changing = Some(verb);
                 observer.status(&status);
-                let upgraded = run_upgrade(settings, request, &stopper, &mut observer, now);
-                status.upgrading = false;
-                schedule.upgraded();
-                observer.upgraded(&upgraded);
+                let ran = run_request(settings, request, &stopper, &mut observer, now);
+                status.changing = None;
+                schedule.ran(verb);
+                observer.ran(&ran);
                 observer.status(&status);
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -446,8 +450,8 @@ fn run_plan(
     Plan { request, result }
 }
 
-/// What `brew upgrade --dry-run` printed for `batch`, or why it failed;
-/// logs how it ended.
+/// What `brew upgrade --dry-run` or `brew install --dry-run` printed for
+/// `batch`, or why it failed; logs how it ended.
 fn dry_run(
     settings: &Settings,
     brew: &Path,
@@ -456,7 +460,7 @@ fn dry_run(
     now: SystemTime,
 ) -> Result<String, String> {
     let set = |group| *lock(running) = group;
-    let command = format!("brew upgrade --dry-run {}", batch.args());
+    let command = batch.dry_run_text();
     let result = Run::start(batch.dry_run_command(brew))
         .and_then(|run| {
             set(Some(run.group()));
@@ -477,40 +481,41 @@ fn dry_run(
     result.map_err(|reason| format!("{command} failed: {reason}"))
 }
 
-/// The upgrade of `request`: `brew upgrade --yes` for each kind, formulae
-/// first, with no time limit, handing `observer` each line of brew's output.
-/// A run that fails does not keep the next from starting; `stopper` ends the
-/// running one and keeps any other from starting. Logs how each ended. `now`
-/// is the time on the input clock.
-fn run_upgrade(
+/// The upgrade or install of `request`: `brew upgrade --yes` or
+/// `brew install --yes` for each kind, formulae first, with no time limit,
+/// handing `observer` each line of brew's output. A run that fails does not
+/// keep the next from starting; `stopper` ends the running one and keeps any
+/// other from starting. Logs how each ended. `now` is the time on the input
+/// clock.
+fn run_request(
     settings: &Settings,
     request: Request,
     stopper: &Stopper,
     observer: &mut impl Observer,
     now: SystemTime,
-) -> Upgraded {
+) -> Ran {
     let brew = brew_for(settings);
     let runs = request
         .batches()
         .into_iter()
         .map(|batch| {
             let ended = match &brew {
-                Ok(brew) => upgrade_batch(settings, brew, batch, stopper, observer),
+                Ok(brew) => run_batch(settings, brew, batch, stopper, observer),
                 Err(reason) => Ended::Failed(reason.clone()),
             };
-            let command = format!("brew upgrade --yes {}", batch.args());
             let at = time_on(settings.clock, now);
-            log_file::write(&run_log_line(at, &command, &ended_text(&ended)));
+            log_file::write(&run_log_line(at, &batch.run_text(), &ended_text(&ended)));
             (batch.kind(), ended)
         })
         .collect();
-    Upgraded { request, runs }
+    Ran { request, runs }
 }
 
-/// One `brew upgrade --yes` run, unless the upgrade was stopped first. brew
-/// starts with `stopper` locked, so a stop either comes first, and keeps it
-/// from starting, or finds it running, and interrupts it.
-fn upgrade_batch(
+/// One `brew upgrade --yes` or `brew install --yes` run, unless the request
+/// was stopped first. brew starts with `stopper` locked, so a stop either
+/// comes first, and keeps it from starting, or finds it running, and
+/// interrupts it.
+fn run_batch(
     settings: &Settings,
     brew: &Path,
     batch: Batch<'_>,
@@ -522,7 +527,7 @@ fn upgrade_batch(
         if stopping.stopped {
             return Ended::Stopped;
         }
-        let command = batch.upgrade_command(brew, settings.askpass.as_deref());
+        let command = batch.run_command(brew, settings.askpass.as_deref());
         match Run::start_lines(command) {
             Ok(run) => {
                 stopping.group = Some(run.group());
@@ -531,7 +536,7 @@ fn upgrade_batch(
             Err(error) => return Ended::Failed(error.to_string()),
         }
     };
-    let result = run.wait_lines(Timeouts::NONE, |line| observer.upgrade_output(line));
+    let result = run.wait_lines(Timeouts::NONE, |line| observer.run_output(line));
     lock(&stopper.0).group = None;
     match result {
         Ok(()) => Ended::Finished,
@@ -651,6 +656,7 @@ mod tests {
     use super::*;
     use crate::brew::Kind;
     use crate::relations::Key;
+    use crate::request::Verb;
     use std::os::unix::process::ExitStatusExt;
 
     fn at(secs: u64) -> SystemTime {
@@ -755,17 +761,20 @@ mod tests {
     #[test]
     fn a_missing_config_file_fails_plans_and_upgrades_with_its_reason() {
         let running = Mutex::new(None);
-        let request = Request::new([
-            Key::new(Kind::Formula, "zstd"),
-            Key::new(Kind::Cask, "claude"),
-        ])
+        let request = Request::new(
+            Verb::Upgrade,
+            [
+                Key::new(Kind::Formula, "zstd"),
+                Key::new(Kind::Cask, "claude"),
+            ],
+        )
         .expect("a request");
         let plan = run_plan(&no_config(), request.clone(), &running, at(0));
         assert_eq!(plan.result, Err(NO_HOME.to_owned()));
-        let upgraded = run_upgrade(&no_config(), request, &Stopper::default(), &mut Deaf, at(0));
+        let ran = run_request(&no_config(), request, &Stopper::default(), &mut Deaf, at(0));
         let failed = Ended::Failed(NO_HOME.to_owned());
         assert_eq!(
-            upgraded.runs,
+            ran.runs,
             [(Kind::Formula, failed.clone()), (Kind::Cask, failed)]
         );
     }

@@ -67,7 +67,7 @@ fn entries(packages: Vec<Package>) -> Vec<Entry> {
         }),
         failure: None,
         running: false,
-        upgrading: false,
+        changing: None,
     };
     menu_model::entries(&status, SystemTime::now(), &FixedTime, Log::File)
 }

@@ -17,7 +17,7 @@ use crate::alerts::NAMES_SHOWN;
 use crate::brew::{Kind, Package};
 use crate::menu_model::version_shown;
 use crate::relations::{Key, Relations};
-use crate::upgrade::{Ended, Plan, Request, Upgraded};
+use crate::request::{Ended, Plan, Ran, Request, Verb};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The most lines of an upgrade's output the window keeps: the last ones.
@@ -96,7 +96,7 @@ pub enum Tick {
     Box(bool),
 }
 
-/// Where the window is, from ticking to an upgrade's end.
+/// Where the window is, from ticking to a run's end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// The tree takes ticks. `notice` says why the last plan failed, if it
@@ -106,11 +106,11 @@ pub enum Phase {
     Planning(Request),
     /// The chicken box shows what Homebrew would do: brew's own text.
     Confirming { request: Request, plan: String },
-    /// The upgrade runs, its output showing; `stopping` once Stop was
-    /// chosen.
-    Upgrading { request: Request, stopping: bool },
-    /// The upgrade ended, its output still showing.
-    Finished(Upgraded),
+    /// The request's upgrade or install runs, its output showing;
+    /// `stopping` once Stop was chosen.
+    Running { request: Request, stopping: bool },
+    /// The run ended, its output still showing.
+    Finished(Ran),
 }
 
 /// A button along the window's foot.
@@ -339,7 +339,7 @@ impl Window {
 
     /// The request the ticks make, if anything is ticked.
     pub fn request(&self) -> Option<Request> {
-        Request::new(self.ticked.iter().cloned()).ok()
+        Request::new(Verb::Upgrade, self.ticked.iter().cloned()).ok()
     }
 
     pub fn phase(&self) -> &Phase {
@@ -408,7 +408,7 @@ impl Window {
         };
         let request = request.clone();
         self.output.clear();
-        self.phase = Phase::Upgrading {
+        self.phase = Phase::Running {
             request: request.clone(),
             stopping: false,
         };
@@ -425,7 +425,7 @@ impl Window {
     /// Stop was chosen: whether the worker is to be told, which it is once.
     pub fn stop(&mut self) -> bool {
         match &mut self.phase {
-            Phase::Upgrading { stopping, .. } if !*stopping => {
+            Phase::Running { stopping, .. } if !*stopping => {
                 *stopping = true;
                 true
             }
@@ -433,8 +433,8 @@ impl Window {
         }
     }
 
-    /// A line of the upgrade's output; returns whether the oldest line kept
-    /// was dropped to make room for it.
+    /// A line of the run's output; returns whether the oldest line kept was
+    /// dropped to make room for it.
     pub fn output_line(&mut self, line: &str) -> bool {
         let full = self.output.len() == OUTPUT_LINES;
         if full {
@@ -449,24 +449,24 @@ impl Window {
         self.output.iter().map(String::as_str)
     }
 
-    /// The upgrade ended.
-    pub fn upgraded(&mut self, upgraded: &Upgraded) {
-        if matches!(self.phase, Phase::Upgrading { .. }) {
-            self.phase = Phase::Finished(upgraded.clone());
+    /// The run ended.
+    pub fn ran(&mut self, ran: &Ran) {
+        if matches!(self.phase, Phase::Running { .. }) {
+            self.phase = Phase::Finished(ran.clone());
         }
     }
 
-    /// Done after an upgrade: back to the tree. The ticks stay until the
-    /// check after the upgrade gives its list.
+    /// Done after a run: back to the tree. The ticks stay until the check
+    /// after the run gives its list.
     pub fn done(&mut self) {
         if matches!(self.phase, Phase::Finished(_)) {
             self.phase = Phase::Browsing { notice: None };
         }
     }
 
-    /// Whether Quit asks first: it does while an upgrade runs.
+    /// Whether Quit asks first: it does while an upgrade or install runs.
     pub fn quit_asks(&self) -> bool {
-        matches!(self.phase, Phase::Upgrading { .. })
+        matches!(self.phase, Phase::Running { .. })
     }
 
     /// Stop and Quit was chosen: the app quits now if no upgrade runs, and
@@ -521,7 +521,7 @@ impl Window {
                 ticks: false,
                 buttons: locked,
             },
-            Phase::Upgrading { stopping, .. } => Controls {
+            Phase::Running { stopping, .. } => Controls {
                 status: if *stopping {
                     "Stopping…"
                 } else {
@@ -533,8 +533,8 @@ impl Window {
                 ticks: false,
                 buttons: vec![(Button::Stop, !stopping)],
             },
-            Phase::Finished(upgraded) => Controls {
-                status: finish_text(upgraded),
+            Phase::Finished(ran) => Controls {
+                status: finish_text(ran),
                 spinner: false,
                 tree: false,
                 ticks: false,
@@ -589,29 +589,35 @@ fn names(request: &Request) -> String {
     text
 }
 
-/// How an upgrade ended, for the window's foot: "Upgrade finished", or a
-/// line for each run that failed, then "Stopped" if Stop ended one.
-fn finish_text(upgraded: &Upgraded) -> String {
-    let mut lines: Vec<String> = upgraded
+/// How an upgrade or install ended, for the window's foot: "Upgrade
+/// finished" or "Install finished", or a line for each run that failed
+/// ("brew install --cask failed: …"), then "Stopped" if Stop ended one.
+fn finish_text(ran: &Ran) -> String {
+    let verb = ran.request.verb();
+    let mut lines: Vec<String> = ran
         .runs
         .iter()
         .filter_map(|(kind, ended)| match ended {
             Ended::Failed(reason) => {
                 let first = reason.lines().next().unwrap_or_default();
-                Some(format!("brew upgrade {} failed: {first}", kind.option()))
+                Some(format!(
+                    "brew {} {} failed: {first}",
+                    verb.command(),
+                    kind.option()
+                ))
             }
             Ended::Finished | Ended::Stopped => None,
         })
         .collect();
-    if upgraded
-        .runs
-        .iter()
-        .any(|(_, ended)| *ended == Ended::Stopped)
-    {
+    if ran.runs.iter().any(|(_, ended)| *ended == Ended::Stopped) {
         lines.push("Stopped".to_owned());
     }
     if lines.is_empty() {
-        "Upgrade finished".to_owned()
+        match verb {
+            Verb::Upgrade => "Upgrade finished",
+            Verb::Install => "Install finished",
+        }
+        .to_owned()
     } else {
         lines.join("\n")
     }
@@ -827,6 +833,17 @@ mod tests {
     }
 
     #[test]
+    fn the_ticks_make_an_upgrade_request() {
+        let mut window = window();
+        window.set_ticked(&formula("zstd"), true);
+        window.set_ticked(&cask("wine-stable"), true);
+        let expected =
+            Request::new(Verb::Upgrade, [formula("zstd"), cask("wine-stable")]).expect("a request");
+        assert_eq!(window.request(), Some(expected.clone()));
+        assert_eq!(window.ask(), Some(expected));
+    }
+
+    #[test]
     fn a_new_list_keeps_ticks_on_packages_still_outdated_and_unpinned() {
         let mut window = window();
         for key in [formula("zstd"), formula("xz"), cask("wine-stable")] {
@@ -896,17 +913,17 @@ mod tests {
         assert_eq!(window.confirm(), Some(request.clone()));
         assert_eq!(
             window.phase(),
-            &Phase::Upgrading {
+            &Phase::Running {
                 request: request.clone(),
                 stopping: false
             }
         );
-        let upgraded = Upgraded {
+        let ran = Ran {
             request,
             runs: vec![(Kind::Formula, Ended::Finished)],
         };
-        window.upgraded(&upgraded);
-        assert_eq!(window.phase(), &Phase::Finished(upgraded));
+        window.ran(&ran);
+        assert_eq!(window.phase(), &Phase::Finished(ran));
         window.done();
         assert_eq!(window.phase(), &Phase::Browsing { notice: None });
     }
@@ -941,7 +958,7 @@ mod tests {
     fn a_plan_for_another_request_or_out_of_turn_changes_nothing() {
         let mut window = window();
         window.set_ticked(&formula("zstd"), true);
-        let other = Request::new([formula("lz4")]).expect("a request");
+        let other = Request::new(Verb::Upgrade, [formula("lz4")]).expect("a request");
         let plan = Plan {
             request: other,
             result: Ok(vec!["plan".to_owned()]),
@@ -994,7 +1011,7 @@ mod tests {
         assert_eq!(stopping.status, "Stopping…");
         assert_eq!(stopping.buttons, [(Button::Stop, false)]);
         let request = window.request().expect("a request");
-        window.upgraded(&Upgraded {
+        window.ran(&Ran {
             request,
             runs: vec![(Kind::Formula, Ended::Stopped)],
         });
@@ -1064,8 +1081,13 @@ mod tests {
     }
 
     fn finish(runs: Vec<(Kind, Ended)>) -> String {
-        let request = Request::new([formula("zstd"), cask("wine-stable")]).expect("a request");
-        finish_text(&Upgraded { request, runs })
+        finish_of(Verb::Upgrade, runs)
+    }
+
+    fn finish_of(verb: Verb, runs: Vec<(Kind, Ended)>) -> String {
+        let request =
+            Request::new(verb, [formula("zstd"), cask("wine-stable")]).expect("a request");
+        finish_text(&Ran { request, runs })
     }
 
     #[test]
@@ -1107,6 +1129,38 @@ mod tests {
     }
 
     #[test]
+    fn the_finish_says_how_the_install_ended() {
+        let install = |runs| finish_of(Verb::Install, runs);
+        assert_eq!(
+            install(vec![
+                (Kind::Formula, Ended::Finished),
+                (Kind::Cask, Ended::Finished)
+            ]),
+            "Install finished"
+        );
+        assert_eq!(
+            install(vec![
+                (Kind::Formula, Ended::Finished),
+                (
+                    Kind::Cask,
+                    Ended::Failed("brew exited with status 1\nError: x".to_owned())
+                ),
+            ]),
+            "brew install --cask failed: brew exited with status 1"
+        );
+        assert_eq!(
+            install(vec![
+                (
+                    Kind::Formula,
+                    Ended::Failed("cannot run /opt/homebrew/bin/brew".to_owned())
+                ),
+                (Kind::Cask, Ended::Stopped),
+            ]),
+            "brew install --formula failed: cannot run /opt/homebrew/bin/brew\nStopped"
+        );
+    }
+
+    #[test]
     fn the_output_keeps_the_last_10000_lines() {
         let mut window = window();
         for line in 0..OUTPUT_LINES + 2 {
@@ -1133,8 +1187,8 @@ mod tests {
         assert_eq!(window.stop_and_quit(), Quit::Now);
         let mut window = upgrading();
         assert!(window.quit_asks());
-        let request = Request::new([formula("zstd")]).expect("a request");
-        window.upgraded(&Upgraded {
+        let request = Request::new(Verb::Upgrade, [formula("zstd")]).expect("a request");
+        window.ran(&Ran {
             request,
             runs: vec![(Kind::Formula, Ended::Finished)],
         });

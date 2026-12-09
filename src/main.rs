@@ -127,7 +127,12 @@ fn check_once(paths: &Paths) -> ExitCode {
         Ok(found) => status.succeeded(found.packages, found.relations, SystemTime::now()),
         Err(reason) => status.failed(reason),
     }
-    let entries = menu_model::entries(&status, SystemTime::now(), &LocalTime::new());
+    let entries = menu_model::entries(
+        &status,
+        SystemTime::now(),
+        &LocalTime::new(),
+        menu_model::Log::Elsewhere,
+    );
     print!("{}", menu_model::to_text(&entries));
     if status.failure.is_some() {
         ExitCode::FAILURE
@@ -151,21 +156,22 @@ fn main() -> ExitCode {
             // Finder, `open` and Login Items start the app with stderr on the
             // null device: its log then goes to the file that launchd sends
             // the agent's stderr to. Either way, that file is made again if it
-            // is removed or moved while the app runs. A failure goes
-            // unreported: stderr is still the null device, and nothing else
-            // is open yet.
-            if let Ok(home) = config::home() {
-                let _ = log_file::start(&home);
-            }
-            app::run(worker::Settings {
-                config_file: paths.config_file(),
-                brew_override: paths.brew,
-                timeouts: Timeouts::DEFAULT,
-                clock: worker::Clock::Wall,
-                askpass: std::env::current_exe()
-                    .ok()
-                    .and_then(|binary| upgrade::askpass_beside(&binary)),
-            });
+            // is removed or moved while the app runs, and Open Log opens it.
+            // A failure goes unreported: stderr is still the null device, and
+            // nothing else is open yet, so the menu has no Open Log.
+            let log_path = config::home().ok().and_then(|home| log_file::start(&home));
+            app::run(
+                worker::Settings {
+                    config_file: paths.config_file(),
+                    brew_override: paths.brew,
+                    timeouts: Timeouts::DEFAULT,
+                    clock: worker::Clock::Wall,
+                    askpass: std::env::current_exe()
+                        .ok()
+                        .and_then(|binary| upgrade::askpass_beside(&binary)),
+                },
+                log_path,
+            );
             ExitCode::SUCCESS
         }
         Err(message) => {

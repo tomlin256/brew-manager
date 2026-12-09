@@ -19,8 +19,7 @@ use std::process::Command;
 
 /// What the log says when the app has no askpass helper.
 pub const NO_ASKPASS: &str = "sudo prompts are off: brew-manager is not running from its \
-                              bundle, which `cargo xtask install` installs, so an upgrade \
-                              that needs sudo fails";
+                              bundle, Brew Manager.app, so an upgrade that needs sudo fails";
 
 /// The askpass helper of the app bundle that `executable` is the binary of:
 /// `Contents/Resources/askpass`, beside the binary's `Contents/MacOS`, found

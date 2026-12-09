@@ -29,7 +29,7 @@ pub const IDENTIFIER: &str = "outdated";
 
 /// What the log says when the app runs without its bundle.
 pub const NO_BUNDLE: &str = "notifications are off: brew-manager is not running from its \
-                             bundle, which `cargo xtask install` installs";
+                             bundle, Brew Manager.app";
 
 /// What macOS last answered about the app's notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

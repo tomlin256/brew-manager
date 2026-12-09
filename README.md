@@ -52,7 +52,20 @@ The first time the installed app runs, macOS asks whether it may post. To change
 
 ## Install
 
-Needs macOS 11 or later (built and tested on Apple silicon), Homebrew, the Xcode Command Line Tools, and [rustup](https://rustup.rs): `rust-toolchain.toml` picks the Rust version.
+Needs macOS 11 or later on Apple silicon, and Homebrew. Install it one way, from the disk image or from source, not both: each way starts its own copy, and two copies show two icons.
+
+### From the disk image
+
+1. Download `Brew-Manager-<version>-arm64.dmg` from the [latest release](https://github.com/tomlin256/brew-manager/releases/latest).
+2. Open it, and drag Brew Manager to Applications.
+3. Open Brew Manager from Applications. It is signed ad hoc, not notarized, so macOS blocks its first open.
+4. To start it at each login, add it under Open at Login in System Settings > General > Login Items & Extensions (Login Items on older macOS).
+
+After Quit, open it again from Applications. To update, quit it, drag the newer image's Brew Manager to Applications, choose Replace, and open it.
+
+### From source
+
+Needs, besides, the Xcode Command Line Tools and [rustup](https://rustup.rs): `rust-toolchain.toml` picks the Rust version.
 
 ```sh
 cargo xtask install
@@ -68,11 +81,17 @@ launchctl kickstart gui/$(id -u)/io.github.tomlin256.brew-manager
 
 ## Uninstall
 
+Installed from the disk image: quit the app, remove it from Open at Login if you added it there, and move `/Applications/Brew Manager.app` to the Bin.
+
+Installed from source:
+
 ```sh
 cargo xtask uninstall
 ```
 
-This stops the app and removes it and its LaunchAgent. Its config, state and log stay: remove `~/Library/Application Support/brew-manager/` and `~/Library/Logs/brew-manager.log` by hand if you want them gone.
+This stops the app and removes it and its LaunchAgent.
+
+Either way, its config, state and log stay: remove `~/Library/Application Support/brew-manager/` and `~/Library/Logs/brew-manager.log` by hand if you want them gone.
 
 ## Config
 
@@ -92,7 +111,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 |---|---|
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
-| `~/Library/Logs/brew-manager.log` | a line for each check and each `brew upgrade` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off |
+| `~/Library/Logs/brew-manager.log` | a line for each check and each `brew upgrade` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it; run from a terminal, it logs there |
 
 ## Command line
 
@@ -110,8 +129,18 @@ The gate, which CI runs on `macos-latest` for each push:
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade`, `--dry-run` included; the one test that runs the real brew (`brew outdated`, then `brew info`) sets `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown.
+The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade`, `--dry-run` included; the one test that runs the real brew (`brew outdated`, then `brew info`) sets `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown. A test makes a disk image and mounts it, hidden from Finder, then ejects it.
+
+### Disk image and releases
+
+```sh
+cargo xtask dmg
+```
+
+bundles the app and makes `target/dmg/Brew-Manager-<version>-arm64.dmg`, holding the app and a link to `/Applications`. It then checks the image: it mounts it, hidden from Finder, checks what it holds and that the app's signature verifies, and ejects it.
+
+To release, set `[workspace.package] version` in `Cargo.toml`, commit and push it, tag that commit `v<version>` and push the tag, then publish a GitHub Release for it (`gh release create v<version> --verify-tag`). Publishing runs `.github/workflows/release.yml`, which builds the image from the tag on macOS and attaches it to the release; it fails before it builds if the tag is not `v` and the version. Run by hand (`gh workflow run release.yml --ref <branch>`), it builds the branch and keeps the image, not zipped, as the run's artifact: download it from the run's page. `gh run download` cannot fetch an artifact that is not a zip ([cli/cli#13012](https://github.com/cli/cli/issues/13012)); `gh api repos/tomlin256/brew-manager/actions/artifacts/<id>/zip > image.dmg` writes the image itself, with the id from `gh api repos/tomlin256/brew-manager/actions/runs/<run>/artifacts`.
 
 ## License
 
-MIT: see [LICENSE](LICENSE).
+MIT: see [LICENSE](LICENSE). The app carries the licenses of the crates built into it in `Brew Manager.app/Contents/Resources/Licenses.txt`.

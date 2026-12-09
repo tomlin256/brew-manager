@@ -463,6 +463,7 @@ fn the_chicken_box_is_an_alert_with_the_plan(mtm: MainThreadMarker) {
         message: "Upgrade with Homebrew?".to_owned(),
         informative: "You ticked zstd. An upgrade cannot be undone.".to_owned(),
         plan: "==> Would upgrade 1 dependency:\nlz4 1.10.0 -> 1.11.1".to_owned(),
+        yes: "Upgrade".to_owned(),
     };
     let alert = window::chicken_box(&confirmation, mtm);
     assert_eq!(alert.messageText().to_string(), confirmation.message);
@@ -492,8 +493,18 @@ fn the_chicken_box_is_an_alert_with_the_plan(mtm: MainThreadMarker) {
             ("Cancel".to_owned(), "\u{1b}".to_owned())
         ]
     );
-    let quit = window::quit_box(mtm);
-    assert_eq!(quit.messageText().to_string(), "Stop the upgrade and quit?");
+    let install = Confirmation {
+        yes: "Install".to_owned(),
+        ..confirmation.clone()
+    };
+    let titles: Vec<_> = window::chicken_box(&install, mtm)
+        .buttons()
+        .iter()
+        .map(|button| button.title().to_string())
+        .collect();
+    assert_eq!(titles, ["Install", "Cancel"]);
+    let quit = window::quit_box("Stop the install and quit?", mtm);
+    assert_eq!(quit.messageText().to_string(), "Stop the install and quit?");
     let buttons: Vec<_> = quit
         .buttons()
         .iter()

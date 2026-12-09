@@ -7,13 +7,13 @@
 // full license information.
 // =============================================================================
 
-//! The menu model rendered into real AppKit objects, Open Log's alert, and
-//! the notifier in a process with no bundle. AppKit wants the main thread,
-//! so this test has no harness: `main` runs each test in turn and a failure
-//! panics, failing the run.
+//! The menu model rendered into real AppKit objects, the main menu, Open
+//! Log's alert, and the notifier in a process with no bundle. AppKit wants
+//! the main thread, so this test has no harness: `main` runs each test in
+//! turn and a failure panics, failing the run.
 //!
 //! No test here opens the log: Open Log runs whatever the target was given,
-//! and these targets count, or do nothing.
+//! and these targets count, or do nothing. No window here is in front.
 
 use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
@@ -24,9 +24,12 @@ use brew_manager::relations::Relations;
 use brew_manager::status::{GoodCheck, Status};
 use brew_manager::worker::{Canceller, Input};
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-use objc2_foundation::{NSBundle, NSString};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+};
+use objc2_foundation::{NSBundle, NSPoint, NSString};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -249,6 +252,159 @@ fn open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing(mtm: Mai
     );
 }
 
+/// Whether `item` sends its action to `target`.
+fn sends_to(item: &NSMenuItem, target: &Target) -> bool {
+    item.target()
+        .is_some_and(|sent_to| std::ptr::eq::<AnyObject>(&*sent_to, target.as_ref()))
+}
+
+/// The main menu's menus, each item as (title, key equivalent, action,
+/// whether it has a target), with "---" for a separator.
+type MainMenu = Vec<Vec<(String, String, Option<Sel>, bool)>>;
+
+fn main_menu_of(main: &NSMenu, target: &Target) -> MainMenu {
+    items(main)
+        .iter()
+        .map(|item| {
+            let submenu = item.submenu().expect("a menu");
+            self::items(&submenu)
+                .iter()
+                .map(|item| {
+                    let title = if item.isSeparatorItem() {
+                        "---".to_owned()
+                    } else {
+                        item.title().to_string()
+                    };
+                    let target_ok = item.target().is_none() || sends_to(item, target);
+                    assert!(target_ok, "{title} sends to another target");
+                    (
+                        title,
+                        item.keyEquivalent().to_string(),
+                        item.action(),
+                        item.target().is_some(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn the_main_menu_follows_its_model(mtm: MainThreadMarker) {
+    let target = target(mtm);
+    let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
+    let titles: Vec<_> = items(&main)
+        .iter()
+        .map(|item| item.title().to_string())
+        .collect();
+    assert_eq!(titles, ["Brew Manager", "File", "Edit"]);
+    let row = |title: &str, key: &str, action: Option<Sel>, targeted: bool| {
+        (title.to_owned(), key.to_owned(), action, targeted)
+    };
+    assert_eq!(
+        main_menu_of(&main, &target),
+        [
+            vec![row("Quit Brew Manager", "q", Some(sel!(quit:)), true)],
+            vec![row("Close", "w", Some(sel!(performClose:)), false)],
+            vec![
+                row("Undo", "z", Some(sel!(undo:)), false),
+                row("Redo", "Z", Some(sel!(redo:)), false),
+                row("---", "", None, false),
+                row("Cut", "x", Some(sel!(cut:)), false),
+                row("Copy", "c", Some(sel!(copy:)), false),
+                row("Paste", "v", Some(sel!(paste:)), false),
+                row("Select All", "a", Some(sel!(selectAll:)), false),
+            ],
+        ]
+    );
+}
+
+fn the_main_menu_enables_by_validation_and_the_status_menu_as_modelled(mtm: MainThreadMarker) {
+    let target = target(mtm);
+    let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
+    assert!(main.autoenablesItems());
+    let mut enabled = Vec::new();
+    for item in items(&main) {
+        let submenu = item.submenu().expect("a menu");
+        assert!(submenu.autoenablesItems(), "{}", item.title());
+        submenu.update();
+        for item in items(&submenu) {
+            if !item.isSeparatorItem() {
+                enabled.push((item.title().to_string(), item.isEnabled()));
+            }
+        }
+    }
+    // With no window in front, nothing answers Close or the Edit items;
+    // the target answers Quit.
+    let expected = [
+        ("Quit Brew Manager", true),
+        ("Close", false),
+        ("Undo", false),
+        ("Redo", false),
+        ("Cut", false),
+        ("Copy", false),
+        ("Paste", false),
+        ("Select All", false),
+    ]
+    .map(|(title, on)| (title.to_owned(), on));
+    assert_eq!(enabled, expected);
+
+    // Up to date, the model disables Upgrade…, though the target answers
+    // `upgrade:`.
+    let status_menu = NSMenu::new(mtm);
+    menu::render(&status_menu, &entries(vec![]), &target, mtm);
+    status_menu.update();
+    let upgrade = status_menu
+        .itemWithTitle(&NSString::from_str("Upgrade…"))
+        .expect("Upgrade… in the menu");
+    assert!(
+        !upgrade.isEnabled(),
+        "the status menu enabled Upgrade… itself"
+    );
+}
+
+/// A key press of ⌘ and `key`.
+fn command(key: &str) -> Retained<NSEvent> {
+    let key = NSString::from_str(key);
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::ZERO,
+        NSEventModifierFlags::Command,
+        0.0,
+        0,
+        None,
+        &key,
+        &key,
+        false,
+        0,
+    )
+    .expect("a key event")
+}
+
+fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
+    let (inputs, receiver) = mpsc::channel();
+    let quits = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&quits);
+    let upgrades = Upgrades::new(
+        mtm,
+        inputs.clone(),
+        Canceller::default(),
+        Sheets::Hold,
+        move || counted.set(counted.get() + 1),
+    );
+    let target = Target::new(mtm, inputs, upgrades, || {});
+    let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
+    for key in ["w", "z", "x", "c", "v", "a"] {
+        main.performKeyEquivalent(&command(key));
+        assert_eq!(quits.get(), 0, "⌘{key} quit");
+    }
+    assert!(main.performKeyEquivalent(&command("q")), "no item took ⌘Q");
+    assert_eq!(quits.get(), 1, "with no upgrade running, ⌘Q quits");
+    assert!(
+        matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "the worker was told something"
+    );
+}
+
 fn the_log_alert_says_why_with_one_button(mtm: MainThreadMarker) {
     let reason = "/Users/u/Library/Logs/brew-manager.log: no app opened it";
     let alert = menu::log_alert(reason, mtm);
@@ -288,11 +444,23 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 7] = [
+    let tests: [Test; 10] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
             a_shorter_model_leaves_no_stale_item,
+        ),
+        (
+            "the_main_menu_follows_its_model",
+            the_main_menu_follows_its_model,
+        ),
+        (
+            "the_main_menu_enables_by_validation_and_the_status_menu_as_modelled",
+            the_main_menu_enables_by_validation_and_the_status_menu_as_modelled,
+        ),
+        (
+            "command_q_through_the_main_menu_quits_once",
+            command_q_through_the_main_menu_quits_once,
         ),
         (
             "check_now_reaches_the_worker_and_quit_the_window",

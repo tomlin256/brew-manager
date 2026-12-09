@@ -7,8 +7,9 @@
 // full license information.
 // =============================================================================
 
-//! The menu bar icon and the menu for a [`Status`], as plain data: `src/app/`
-//! turns them into AppKit objects and `--check-once` into text.
+//! The menu bar icon and the menu for a [`Status`], and the app's main menu,
+//! as plain data: `src/app/` turns them into AppKit objects, and
+//! `--check-once` the menu into text.
 //!
 //! ```text
 //! 76 updates available
@@ -60,7 +61,35 @@ pub enum Action {
     CheckNow,
     /// Opens the log file in the app that opens `.log` files.
     OpenLog,
+    /// Quits, asking first while an upgrade runs.
     Quit,
+    /// Closes the window in front.
+    Close,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl Action {
+    /// Whether AppKit answers the action, through the first responder: the
+    /// window in front, its focused view, and the views and window that
+    /// view sits in. The app answers the rest itself, through the menu's
+    /// target.
+    pub fn for_first_responder(self) -> bool {
+        match self {
+            Self::Upgrade | Self::CheckNow | Self::OpenLog | Self::Quit => false,
+            Self::Close
+            | Self::Undo
+            | Self::Redo
+            | Self::Cut
+            | Self::Copy
+            | Self::Paste
+            | Self::SelectAll => true,
+        }
+    }
 }
 
 /// Where the app writes its log.
@@ -86,7 +115,7 @@ pub struct Item {
     /// A disabled item is information only.
     pub enabled: bool,
     pub action: Option<Action>,
-    /// The key that chooses the item with ⌘.
+    /// The key that chooses the item with ⌘; an upper-case letter adds ⇧.
     pub key: Option<char>,
     pub submenu: Option<Vec<Entry>>,
 }
@@ -225,6 +254,44 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         'q',
     )));
     entries
+}
+
+/// The app's main menu, through which macOS sends the window in front the
+/// ⌘ keys its views do not take themselves:
+///
+/// ```text
+/// Brew Manager   Quit Brew Manager    ⌘Q
+/// File           Close                ⌘W
+/// Edit           Undo                 ⌘Z
+///                Redo                ⇧⌘Z
+///                ──────────────
+///                Cut                  ⌘X
+///                Copy                 ⌘C
+///                Paste                ⌘V
+///                Select All           ⌘A
+/// ```
+pub fn main_menu() -> Vec<Entry> {
+    let menu = |title: &str, entries| Entry::Item(Item::submenu(title.to_owned(), entries));
+    let item = |title, action, key| Entry::Item(Item::action(title, action, key));
+    vec![
+        menu(
+            "Brew Manager",
+            vec![item("Quit Brew Manager", Action::Quit, 'q')],
+        ),
+        menu("File", vec![item("Close", Action::Close, 'w')]),
+        menu(
+            "Edit",
+            vec![
+                item("Undo", Action::Undo, 'z'),
+                item("Redo", Action::Redo, 'Z'),
+                Entry::Separator,
+                item("Cut", Action::Cut, 'x'),
+                item("Copy", Action::Copy, 'c'),
+                item("Paste", Action::Paste, 'v'),
+                item("Select All", Action::SelectAll, 'a'),
+            ],
+        ),
+    ]
 }
 
 /// A package's row: "wget 1.24.5 → 1.25.0", "(pinned)" after a pinned one,
@@ -754,6 +821,77 @@ mod tests {
                 "Support/brew-manager/config.toml",
             ]
         );
+    }
+
+    /// An entry as (title, action, key), with "---" for a separator.
+    fn described(entry: &Entry) -> (&str, Option<Action>, Option<char>) {
+        match entry {
+            Entry::Separator => ("---", None, None),
+            Entry::Item(item) => (&item.title, item.action, item.key),
+        }
+    }
+
+    #[test]
+    fn the_main_menu_has_quit_close_and_the_edit_items() {
+        let main = main_menu();
+        assert_eq!(titles(&main), ["Brew Manager", "File", "Edit"]);
+        let menus: Vec<Vec<_>> = main
+            .iter()
+            .map(|entry| {
+                let Entry::Item(item) = entry else {
+                    panic!("a separator in the main menu")
+                };
+                assert!(item.enabled && item.action.is_none(), "{item:?}");
+                let entries = item.submenu.as_deref().expect("a menu");
+                for entry in entries {
+                    if let Entry::Item(item) = entry {
+                        assert!(item.enabled, "{item:?}");
+                    }
+                }
+                entries.iter().map(described).collect()
+            })
+            .collect();
+        assert_eq!(
+            menus,
+            [
+                vec![("Quit Brew Manager", Some(Action::Quit), Some('q'))],
+                vec![("Close", Some(Action::Close), Some('w'))],
+                vec![
+                    ("Undo", Some(Action::Undo), Some('z')),
+                    ("Redo", Some(Action::Redo), Some('Z')),
+                    ("---", None, None),
+                    ("Cut", Some(Action::Cut), Some('x')),
+                    ("Copy", Some(Action::Copy), Some('c')),
+                    ("Paste", Some(Action::Paste), Some('v')),
+                    ("Select All", Some(Action::SelectAll), Some('a')),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn only_appkits_own_actions_go_to_the_first_responder() {
+        let ours = [
+            Action::Upgrade,
+            Action::CheckNow,
+            Action::OpenLog,
+            Action::Quit,
+        ];
+        let appkits = [
+            Action::Close,
+            Action::Undo,
+            Action::Redo,
+            Action::Cut,
+            Action::Copy,
+            Action::Paste,
+            Action::SelectAll,
+        ];
+        for action in ours {
+            assert!(!action.for_first_responder(), "{action:?}");
+        }
+        for action in appkits {
+            assert!(action.for_first_responder(), "{action:?}");
+        }
     }
 
     #[test]

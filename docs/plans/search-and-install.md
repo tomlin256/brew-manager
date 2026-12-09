@@ -2,7 +2,7 @@
 
 Closes [#8](https://github.com/tomlin256/brew-manager/issues/8). Step 1 also closes [#7](https://github.com/tomlin256/brew-manager/issues/7), if decision 9 holds.
 
-Status: proposed 2026-12-09, for your approval: the decisions at the end want your answers.
+Status: approved 2026-12-09 with each decision as recommended; in progress. Deviations are under Outcome.
 
 ## Goal
 
@@ -282,3 +282,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `feat(#7): the main menu, for ⌘Q, ⌘W and the Edit keys` | `Action::for_first_responder` tells AppKit's actions (Close and the Edit items) from the app's own. `menu::render` and `menu::main_menu` share `fill`, which sets `autoenablesItems` as an `Enabling` says (as modelled for the status menu, by validation for the main menu) and gives an item the target only for the app's own actions. Added: `command_q_through_the_main_menu_quits_once` sends ⌘W, ⌘Z, ⌘X, ⌘C, ⌘V and ⌘A, then ⌘Q, to the main menu as key events (`NSMenu::performKeyEquivalent`): only ⌘Q quits, once, and the worker hears nothing. The validation test checks that with no window in front only Quit is enabled, and that the status menu keeps Upgrade… disabled as modelled though the target answers `upgrade:`. Mutants, each test run alone under a 60 s watchdog (the AppKit test as one run, its tests in turn), control green, all 13 killed: Close sent to the target; Quit sent to the first responder; the main menu, the status menu or the submenus enabled the other way; Redo without ⇧; Close sending `close:`; Cut and Copy swapped; no separator in Edit; no Select All; Quit on W; Quit opening the window; AppKit's actions given the target. Not under test: `app::run` setting the main menu, as no test runs the app. The Done check by eye runs with step 5's, which needs the app running too. Gate green, 376 tests |

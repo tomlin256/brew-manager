@@ -231,6 +231,9 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
             open_log(path, mtm);
         }
     });
+    // The main menu gives the window in front ⌘Q, ⌘W and the Edit keys.
+    let main_menu = menu::main_menu(&menu_model::main_menu(), &target, mtm);
+    app.setMainMenu(Some(&main_menu));
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
         button.setImagePosition(NSCellImagePosition::ImageLeft);

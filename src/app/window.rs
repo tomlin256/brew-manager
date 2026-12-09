@@ -16,8 +16,7 @@
 use crate::request::{Plan, Ran};
 use crate::status::Status;
 use crate::window_model::{
-    Button, Confirmation, Node, Phase, QUIT_INFORMATIVE, QUIT_QUESTION, QUIT_YES, Quit, Tick,
-    Window,
+    Button, Confirmation, Node, Phase, QUIT_INFORMATIVE, QUIT_YES, Quit, Tick, Window,
 };
 use crate::worker::{Canceller, Input, Stopper};
 use block2::RcBlock;
@@ -55,10 +54,11 @@ pub const COLUMNS: [(&str, &str, f64); 3] = [
 ];
 
 /// The buttons along the foot, in order.
-const BUTTONS: [Button; 5] = [
+const BUTTONS: [Button; 6] = [
     Button::SelectAll,
     Button::SelectNone,
     Button::Upgrade,
+    Button::Install,
     Button::Stop,
     Button::Done,
 ];
@@ -150,8 +150,8 @@ define_class!(
         }
 
         // SAFETY: as for `tick:`.
-        #[unsafe(method(upgradeTicked:))]
-        fn upgrade(&self, _sender: Option<&AnyObject>) {
+        #[unsafe(method(askAboutTicked:))]
+        fn ask(&self, _sender: Option<&AnyObject>) {
             if let Some(upgrades) = self.upgrades() {
                 upgrades.ask();
             }
@@ -430,21 +430,22 @@ impl Upgrades {
         }
     }
 
-    /// Quit was chosen: the app quits at once, cancelling a running check
-    /// or plan, unless an upgrade runs, when it asks first.
+    /// Quit was chosen: the app quits at once, cancelling a running check,
+    /// search or plan, unless an upgrade or install runs, when it asks
+    /// first.
     pub fn quit(&self) {
         let inner = &self.0;
-        let asks = inner.model.borrow().quit_asks();
-        if !asks {
+        let question = inner.model.borrow().quit_question();
+        let Some(question) = question else {
             inner.canceller.cancel();
             (inner.quit)();
             return;
-        }
+        };
         if inner.sheet.borrow().is_some() {
             self.show();
             return;
         }
-        let alert = quit_box(inner.mtm);
+        let alert = quit_box(&question, inner.mtm);
         let upgrades = Rc::downgrade(inner);
         self.present(alert, move |response| {
             if let Some(inner) = upgrades.upgrade() {
@@ -467,7 +468,7 @@ impl Upgrades {
                 inner.canceller.cancel();
                 (inner.quit)();
             }
-            Quit::AfterUpgrade { stop } => {
+            Quit::AfterRun { stop } => {
                 if stop && let Some(stopper) = inner.stopper.borrow().as_ref() {
                     stopper.stop();
                 }
@@ -659,7 +660,7 @@ impl Inner {
         self.render();
     }
 
-    /// Upgrade… was chosen: the worker is asked for the plan.
+    /// Upgrade… or Install… was chosen: the worker is asked for the plan.
     fn ask(&self) {
         let request = self.model.borrow_mut().ask();
         if let Some(request) = request {
@@ -719,8 +720,8 @@ impl Inner {
                 views.spinner.stopAnimation(None);
             }
         }
-        views.tree.setHidden(!controls.tree);
-        views.output_area.setHidden(controls.tree);
+        views.tree.setHidden(!controls.list);
+        views.output_area.setHidden(controls.list);
         for (button, view) in &views.buttons {
             let shown = controls.buttons.iter().find(|(shown, _)| shown == button);
             view.setHidden(shown.is_none());
@@ -882,13 +883,14 @@ fn in_tree(model: &Window, path: &[Node]) -> bool {
 }
 
 /// The chicken box for `confirmation`: its message, its informative text,
-/// brew's plan in a scrolling monospaced view, and Upgrade, which takes
-/// Return, then Cancel, which takes Escape.
+/// brew's plan in a scrolling monospaced view, and the button that answers
+/// yes, Upgrade or Install, which takes Return, then Cancel, which takes
+/// Escape.
 pub fn chicken_box(confirmation: &Confirmation, mtm: MainThreadMarker) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&confirmation.message));
     alert.setInformativeText(&NSString::from_str(&confirmation.informative));
-    alert.addButtonWithTitle(ns_string!("Upgrade"));
+    alert.addButtonWithTitle(&NSString::from_str(&confirmation.yes));
     alert.addButtonWithTitle(ns_string!("Cancel"));
     let area = NSTextView::scrollableTextView(mtm);
     area.setFrameSize(NSSize::new(520.0, 240.0));
@@ -901,11 +903,11 @@ pub fn chicken_box(confirmation: &Confirmation, mtm: MainThreadMarker) -> Retain
     alert
 }
 
-/// The question Quit asks while an upgrade runs: Stop and Quit, which takes
-/// Return, then Cancel, which takes Escape.
-pub fn quit_box(mtm: MainThreadMarker) -> Retained<NSAlert> {
+/// The question Quit asks while an upgrade or install runs, `question`:
+/// Stop and Quit, which takes Return, then Cancel, which takes Escape.
+pub fn quit_box(question: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(QUIT_QUESTION));
+    alert.setMessageText(&NSString::from_str(question));
     alert.setInformativeText(&NSString::from_str(QUIT_INFORMATIVE));
     alert.addButtonWithTitle(&NSString::from_str(QUIT_YES));
     alert.addButtonWithTitle(ns_string!("Cancel"));
@@ -974,7 +976,7 @@ fn action(button: Button) -> Sel {
     match button {
         Button::SelectAll => sel!(selectAllPackages:),
         Button::SelectNone => sel!(selectNoPackages:),
-        Button::Upgrade => sel!(upgradeTicked:),
+        Button::Upgrade | Button::Install => sel!(askAboutTicked:),
         Button::Stop => sel!(stopUpgrade:),
         Button::Done => sel!(doneWithUpgrade:),
     }

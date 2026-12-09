@@ -17,8 +17,9 @@
 
 use brew_manager::brew::{Kind, Timeouts};
 use brew_manager::relations::{Key, Relations};
+use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
+use brew_manager::schedule::Trigger;
 use brew_manager::status::Status;
-use brew_manager::upgrade::{Ended, Plan, Request, Upgraded};
 use brew_manager::worker::{self, Clock, Input, Stopper};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -30,10 +31,11 @@ fn fixtures() -> PathBuf {
 
 /// What a stand-in brew does when run: `json`, `exit` and `stderr` for
 /// `brew outdated`; `info` (a fixture, or `""` for no output) and
-/// `info_exit` for `brew info`; `dry_run_exit` for `brew upgrade --dry-run`;
-/// and for `brew upgrade --yes`, `fail`, the kind option (`--formula` or
-/// `--cask`) whose run fails, and `upgrade_block`, a FIFO that a blocked run
-/// writes its pids to (`""` for none).
+/// `info_exit` for `brew info`; `dry_run_exit` for `brew upgrade --dry-run`
+/// and `brew install --dry-run`; and for `brew upgrade --yes` and
+/// `brew install --yes`, `fail`, the kind option (`--formula` or `--cask`)
+/// whose run fails, and `run_block`, a FIFO that a blocked run writes its
+/// pids to (`""` for none).
 struct Stand<'a> {
     json: &'a str,
     exit: u8,
@@ -42,7 +44,7 @@ struct Stand<'a> {
     info_exit: u8,
     dry_run_exit: u8,
     fail: &'a str,
-    upgrade_block: &'a str,
+    run_block: &'a str,
 }
 
 const EMPTY: Stand<'static> = Stand {
@@ -53,7 +55,7 @@ const EMPTY: Stand<'static> = Stand {
     info_exit: 0,
     dry_run_exit: 0,
     fail: "",
-    upgrade_block: "",
+    run_block: "",
 };
 
 /// Outdated packages that `info-installed.json` lists, some needing others.
@@ -75,7 +77,7 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     let script = format!(
         "#!/bin/sh\nFAKE_BREW_JSON='{}' FAKE_BREW_EXIT={} FAKE_BREW_STDERR='{}' \
          FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
-         FAKE_BREW_DRY_RUN_EXIT={} FAKE_BREW_FAIL='{}' FAKE_BREW_UPGRADE_BLOCK='{}' \
+         FAKE_BREW_DRY_RUN_EXIT={} FAKE_BREW_FAIL='{}' FAKE_BREW_RUN_BLOCK='{}' \
          FAKE_BREW_LOG='{}' exec '{}' \"$@\"\n",
         fixtures().join(stand.json).display(),
         stand.exit,
@@ -83,7 +85,7 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
         stand.info_exit,
         stand.dry_run_exit,
         stand.fail,
-        stand.upgrade_block,
+        stand.run_block,
         dir.join("runs").display(),
         fixtures().join("fake-brew").display()
     );
@@ -282,16 +284,16 @@ fn a_failed_info_leaves_the_packages_and_carries_why() {
 #[derive(Debug)]
 enum Heard {
     Status(Status),
-    /// A check finished, having run this brew.
-    Checked(Option<PathBuf>),
+    /// A check, which the trigger started, finished, having run this brew.
+    Checked(Trigger, Option<PathBuf>),
     /// A notification was posted with this text.
     Alert(String),
     /// A plan's dry-runs ended.
     Planned(Plan),
-    /// A line of an upgrade's output.
+    /// A line of an upgrade's or install's output.
     Output(String),
-    /// An upgrade ended.
-    Upgraded(Upgraded),
+    /// An upgrade or install ended.
+    Ran(Ran),
 }
 
 /// Sends what it hears to a channel. It can post alerts from the check
@@ -313,10 +315,10 @@ impl worker::Observer for Record {
             .expect("the test is listening");
     }
 
-    fn checked(&mut self, outcome: &worker::Outcome) {
+    fn checked(&mut self, trigger: Trigger, outcome: &worker::Outcome) {
         self.checks += 1;
         self.heard
-            .send(Heard::Checked(outcome.brew.clone()))
+            .send(Heard::Checked(trigger, outcome.brew.clone()))
             .expect("the test is listening");
     }
 
@@ -336,15 +338,15 @@ impl worker::Observer for Record {
             .expect("the test is listening");
     }
 
-    fn upgrade_output(&mut self, line: &str) {
+    fn run_output(&mut self, line: &str) {
         self.heard
             .send(Heard::Output(line.to_owned()))
             .expect("the test is listening");
     }
 
-    fn upgraded(&mut self, upgraded: &Upgraded) {
+    fn ran(&mut self, ran: &Ran) {
         self.heard
-            .send(Heard::Upgraded(upgraded.clone()))
+            .send(Heard::Ran(ran.clone()))
             .expect("the test is listening");
     }
 }
@@ -421,7 +423,7 @@ fn assert_checks(heard: &[Heard], count: usize) -> Vec<&Status> {
         .map(|check| match check {
             [
                 Heard::Status(start),
-                Heard::Checked(_),
+                Heard::Checked(..),
                 Heard::Status(result),
             ] => {
                 assert!(start.running, "{start:?}");
@@ -438,7 +440,7 @@ fn brews(heard: &[Heard]) -> Vec<Option<PathBuf>> {
     heard
         .iter()
         .filter_map(|heard| match heard {
-            Heard::Checked(brew) => Some(brew.clone()),
+            Heard::Checked(_, brew) => Some(brew.clone()),
             _ => None,
         })
         .collect()
@@ -787,12 +789,12 @@ fn the_same_list_leaves_the_state_file_alone() {
     assert_eq!(inode(), first);
 }
 
-/// The runs of `brew upgrade` in the log of the stand-in in `dir`: each
-/// one's arguments and, apart, the variables it logged.
-fn upgrade_runs(dir: &Path) -> Vec<(String, String)> {
+/// The runs of `brew upgrade` and `brew install` in the log of the stand-in
+/// in `dir`: each one's arguments and, apart, the variables it logged.
+fn change_runs(dir: &Path) -> Vec<(String, String)> {
     log(dir)
         .into_iter()
-        .filter(|run| run.starts_with("upgrade "))
+        .filter(|run| run.starts_with("upgrade ") || run.starts_with("install "))
         .map(|run| {
             let (args, env) = run
                 .split_once(" | ")
@@ -802,12 +804,10 @@ fn upgrade_runs(dir: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The arguments of each run of `brew upgrade` in the log in `dir`.
-fn upgrade_args(dir: &Path) -> Vec<String> {
-    upgrade_runs(dir)
-        .into_iter()
-        .map(|(args, _)| args)
-        .collect()
+/// The arguments of each run of `brew upgrade` or `brew install` in the log
+/// in `dir`.
+fn change_args(dir: &Path) -> Vec<String> {
+    change_runs(dir).into_iter().map(|(args, _)| args).collect()
 }
 
 /// Checks that the stand-in in `dir` refused no run: none had arguments
@@ -820,8 +820,14 @@ fn assert_none_refused(dir: &Path) {
     assert!(refused.is_empty(), "{refused:?}");
 }
 
+/// A request to upgrade `keys`.
 fn request(keys: &[Key]) -> Request {
-    Request::new(keys.iter().cloned()).expect("a request")
+    Request::new(Verb::Upgrade, keys.iter().cloned()).expect("a request")
+}
+
+/// A request to install `keys`.
+fn install(keys: &[Key]) -> Request {
+    Request::new(Verb::Install, keys.iter().cloned()).expect("a request")
 }
 
 fn plans(heard: &[Heard]) -> Vec<&Plan> {
@@ -834,11 +840,12 @@ fn plans(heard: &[Heard]) -> Vec<&Plan> {
         .collect()
 }
 
-fn upgrades(heard: &[Heard]) -> Vec<&Upgraded> {
+/// How each upgrade or install ended, in order.
+fn ends(heard: &[Heard]) -> Vec<&Ran> {
     heard
         .iter()
         .filter_map(|heard| match heard {
-            Heard::Upgraded(upgraded) => Some(upgraded),
+            Heard::Ran(ran) => Some(ran),
             _ => None,
         })
         .collect()
@@ -854,31 +861,25 @@ fn lines(heard: &[Heard]) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn a_plan_runs_a_dry_run_for_each_kind_formulae_first() {
+/// Plans `request` with the stand-in, and checks that the observer hears the
+/// dry-runs' `texts`, each a line; that the dry-runs had `args`, each with
+/// `HOMEBREW_NO_ENV_HINTS=1`; that no check followed; and that the stand-in
+/// refused nothing.
+fn assert_a_plan(request: Request, texts: &[&str], args: &[&str]) {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &EMPTY);
-    let request = request(&[cask("claude"), formula("zstd"), formula("lz4")]);
     let heard = run_worker(dir.path(), &brew, &[Input::Plan(request.clone())]);
+    let texts = texts.iter().map(|text| format!("{text}\n")).collect();
     assert_eq!(
         plans(&heard),
         [&Plan {
             request,
-            result: Ok(vec![
-                "Would upgrade --formula zstd lz4\n".to_owned(),
-                "Would upgrade --cask claude\n".to_owned(),
-            ]),
+            result: Ok(texts),
         }]
     );
-    let dry_runs = upgrade_runs(dir.path());
-    let args: Vec<_> = dry_runs.iter().map(|(args, _)| args.as_str()).collect();
-    assert_eq!(
-        args,
-        [
-            "upgrade --dry-run --formula zstd lz4",
-            "upgrade --dry-run --cask claude"
-        ]
-    );
+    let dry_runs = change_runs(dir.path());
+    let ran: Vec<_> = dry_runs.iter().map(|(args, _)| args.as_str()).collect();
+    assert_eq!(ran, args);
     for (_, env) in &dry_runs {
         assert!(env.contains("HOMEBREW_NO_ENV_HINTS=1"), "{env}");
     }
@@ -888,6 +889,36 @@ fn a_plan_runs_a_dry_run_for_each_kind_formulae_first() {
         "the start's check, and none for a plan"
     );
     assert_none_refused(dir.path());
+}
+
+#[test]
+fn a_plan_runs_a_dry_run_for_each_kind_formulae_first() {
+    assert_a_plan(
+        request(&[cask("claude"), formula("zstd"), formula("lz4")]),
+        &[
+            "Would upgrade --formula zstd lz4",
+            "Would upgrade --cask claude",
+        ],
+        &[
+            "upgrade --dry-run --formula zstd lz4",
+            "upgrade --dry-run --cask claude",
+        ],
+    );
+}
+
+#[test]
+fn an_install_plan_runs_a_dry_run_for_each_kind_formulae_first() {
+    assert_a_plan(
+        install(&[cask("firefox"), formula("hello")]),
+        &[
+            "Would install --formula hello",
+            "Would install --cask firefox",
+        ],
+        &[
+            "install --dry-run --formula hello",
+            "install --dry-run --cask firefox",
+        ],
+    );
 }
 
 #[test]
@@ -912,13 +943,52 @@ fn a_failing_dry_run_gives_its_reason_and_the_next_does_not_run() {
         }]
     );
     assert_eq!(
-        upgrade_args(dir.path()),
+        change_args(dir.path()),
         ["upgrade --dry-run --formula zstd"]
     );
 }
 
 #[test]
-fn an_upgrade_hands_over_its_lines_and_its_end_then_a_check_follows() {
+fn a_failing_install_dry_run_names_its_command() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            dry_run_exit: 1,
+            ..EMPTY
+        },
+    );
+    let request = install(&[formula("hello"), cask("firefox")]);
+    let heard = run_worker(dir.path(), &brew, &[Input::Plan(request.clone())]);
+    assert_eq!(
+        plans(&heard),
+        [&Plan {
+            request,
+            result: Err("brew install --dry-run --formula hello failed: \
+                 brew exited with status 1\nError: the dry-run failed"
+                .to_owned()),
+        }]
+    );
+    assert_eq!(
+        change_args(dir.path()),
+        ["install --dry-run --formula hello"]
+    );
+}
+
+/// Runs `request`, of formulae and casks, with the stand-in and a sudo
+/// helper, and checks what the observer hears, in order: the start's check;
+/// a status with the request's verb running and no check; brew's
+/// `expected_lines` and nothing else; the run's end, each kind finished; a
+/// status with nothing running; then a check, which `trigger` started.
+/// Checks too that the runs had `args`, each with the helper,
+/// `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ENV_HINTS=1`, and that the
+/// stand-in refused nothing.
+fn assert_a_run_then_a_check(
+    request: Request,
+    expected_lines: &[&str],
+    args: &[&str],
+    trigger: Trigger,
+) {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(dir.path(), &EMPTY);
     let askpass = dir.path().join("askpass");
@@ -926,45 +996,36 @@ fn an_upgrade_hands_over_its_lines_and_its_end_then_a_check_follows() {
         askpass: Some(askpass.clone()),
         ..settings(dir.path(), &brew)
     };
-    let request = request(&[formula("zstd"), formula("lz4"), cask("claude")]);
     let heard = run_worker_with(
         settings,
-        &[Input::Upgrade(request.clone(), Stopper::default())],
+        &[Input::Run(request.clone(), Stopper::default())],
         NEVER,
     );
     let [
         Heard::Status(_),
-        Heard::Checked(_),
+        Heard::Checked(Trigger::Start, _),
         Heard::Status(_),
-        Heard::Status(upgrading),
+        Heard::Status(running),
         output @ ..,
-        Heard::Upgraded(upgraded),
+        Heard::Ran(ran),
         Heard::Status(done),
         Heard::Status(start),
-        Heard::Checked(_),
+        Heard::Checked(after, _),
         Heard::Status(result),
     ] = &heard[..]
     else {
-        panic!("not the start's check, an upgrade and a check: {heard:#?}");
+        panic!("not the start's check, a run and a check: {heard:#?}");
     };
-    assert!(upgrading.upgrading && !upgrading.running, "{upgrading:?}");
-    assert!(!done.upgrading, "{done:?}");
+    assert_eq!(running.changing, Some(request.verb()), "{running:?}");
+    assert!(!running.running, "{running:?}");
+    assert_eq!(done.changing, None, "{done:?}");
     assert!(start.running && !result.running, "{start:?} {result:?}");
-    assert_eq!(
-        lines(output),
-        [
-            "==> Upgrading --formula zstd lz4",
-            "Warning: a stand-in upgrades nothing",
-            "==> Upgraded --formula",
-            "==> Upgrading --cask claude",
-            "Warning: a stand-in upgrades nothing",
-            "==> Upgraded --cask",
-        ]
-    );
+    assert_eq!(*after, trigger);
+    assert_eq!(lines(output), expected_lines);
     assert_eq!(lines(output).len(), output.len(), "only lines: {output:#?}");
     assert_eq!(
-        upgraded,
-        &Upgraded {
+        ran,
+        &Ran {
             request,
             runs: vec![
                 (Kind::Formula, Ended::Finished),
@@ -976,15 +1037,53 @@ fn an_upgrade_hands_over_its_lines_and_its_end_then_a_check_follows() {
         "SUDO_ASKPASS={} HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1",
         askpass.display()
     );
-    assert_eq!(
-        upgrade_runs(dir.path()),
-        [
-            ("upgrade --yes --formula zstd lz4".to_owned(), env.clone()),
-            ("upgrade --yes --cask claude".to_owned(), env),
-        ]
-    );
-    assert_eq!(runs(dir.path()), 2, "the start's check and the upgrade's");
+    let expected: Vec<_> = args
+        .iter()
+        .map(|args| ((*args).to_owned(), env.clone()))
+        .collect();
+    assert_eq!(change_runs(dir.path()), expected);
+    assert_eq!(runs(dir.path()), 2, "the start's check and the run's");
     assert_none_refused(dir.path());
+}
+
+#[test]
+fn an_upgrade_hands_over_its_lines_and_its_end_then_a_check_follows() {
+    assert_a_run_then_a_check(
+        request(&[formula("zstd"), formula("lz4"), cask("claude")]),
+        &[
+            "==> Upgrading --formula zstd lz4",
+            "Warning: a stand-in upgrades nothing",
+            "==> Upgraded --formula",
+            "==> Upgrading --cask claude",
+            "Warning: a stand-in upgrades nothing",
+            "==> Upgraded --cask",
+        ],
+        &[
+            "upgrade --yes --formula zstd lz4",
+            "upgrade --yes --cask claude",
+        ],
+        Trigger::Upgraded,
+    );
+}
+
+#[test]
+fn an_install_hands_over_its_lines_and_its_end_then_a_check_follows() {
+    assert_a_run_then_a_check(
+        install(&[cask("firefox"), formula("hello")]),
+        &[
+            "==> Installing --formula hello",
+            "Warning: a stand-in installs nothing",
+            "==> Installed --formula",
+            "==> Installing --cask firefox",
+            "Warning: a stand-in installs nothing",
+            "==> Installed --cask",
+        ],
+        &[
+            "install --yes --formula hello",
+            "install --yes --cask firefox",
+        ],
+        Trigger::Installed,
+    );
 }
 
 #[test]
@@ -995,10 +1094,10 @@ fn without_the_helper_brew_gets_no_sudo_askpass() {
     run_worker(
         dir.path(),
         &brew,
-        &[Input::Upgrade(request, Stopper::default())],
+        &[Input::Run(request, Stopper::default())],
     );
     assert_eq!(
-        upgrade_runs(dir.path()),
+        change_runs(dir.path()),
         [(
             "upgrade --yes --cask claude".to_owned(),
             "SUDO_ASKPASS=- HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1".to_owned()
@@ -1007,8 +1106,11 @@ fn without_the_helper_brew_gets_no_sudo_askpass() {
     assert_none_refused(dir.path());
 }
 
-#[test]
-fn a_failing_formulae_run_still_runs_the_casks() {
+/// Runs `request`, of formulae and casks, with the stand-in failing the
+/// formulae's run, and checks that the casks' run still ran: the end is the
+/// formulae's run `failed`, then the casks' finished; the runs had `args`;
+/// a check followed; and the stand-in refused nothing.
+fn assert_the_casks_run_after_the_formulae_fail(request: Request, failed: &str, args: &[&str]) {
     let dir = tempfile::tempdir().expect("temp dir");
     let brew = stand_in(
         dir.path(),
@@ -1017,17 +1119,14 @@ fn a_failing_formulae_run_still_runs_the_casks() {
             ..EMPTY
         },
     );
-    let request = request(&[formula("zstd"), cask("claude")]);
     let heard = run_worker(
         dir.path(),
         &brew,
-        &[Input::Upgrade(request.clone(), Stopper::default())],
+        &[Input::Run(request.clone(), Stopper::default())],
     );
-    let failed = "brew exited with status 1\n==> Upgrading --formula zstd\n\
-                  Warning: a stand-in upgrades nothing\nError: the upgrade failed";
     assert_eq!(
-        upgrades(&heard),
-        [&Upgraded {
+        ends(&heard),
+        [&Ran {
             request,
             runs: vec![
                 (Kind::Formula, Ended::Failed(failed.to_owned())),
@@ -1035,19 +1134,43 @@ fn a_failing_formulae_run_still_runs_the_casks() {
             ],
         }]
     );
-    assert_eq!(
-        upgrade_args(dir.path()),
-        [
-            "upgrade --yes --formula zstd",
-            "upgrade --yes --cask claude"
-        ]
-    );
-    assert_eq!(runs(dir.path()), 2, "the start's check and the upgrade's");
+    assert_eq!(change_args(dir.path()), args);
+    assert_eq!(runs(dir.path()), 2, "the start's check and the run's");
     assert_none_refused(dir.path());
 }
 
 #[test]
-fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
+fn a_failing_formulae_run_still_runs_the_casks() {
+    assert_the_casks_run_after_the_formulae_fail(
+        request(&[formula("zstd"), cask("claude")]),
+        "brew exited with status 1\n==> Upgrading --formula zstd\n\
+         Warning: a stand-in upgrades nothing\nError: the upgrade failed",
+        &[
+            "upgrade --yes --formula zstd",
+            "upgrade --yes --cask claude",
+        ],
+    );
+}
+
+#[test]
+fn a_failing_formulae_install_still_installs_the_casks() {
+    assert_the_casks_run_after_the_formulae_fail(
+        install(&[formula("hello"), cask("firefox")]),
+        "brew exited with status 1\n==> Installing --formula hello\n\
+         Warning: a stand-in installs nothing\nError: the install failed",
+        &[
+            "install --yes --formula hello",
+            "install --yes --cask firefox",
+        ],
+    );
+}
+
+/// Runs `request`, of formulae and casks, with the stand-in blocking; then
+/// cancels, as Quit does, and stops the run, as Stop does. Checks that brew
+/// stopped as on Control-C: its only line is the stand-in's "Interrupted",
+/// both kinds' runs ended stopped, only the formulae's run, `started`,
+/// started, a check followed, and the stand-in refused nothing.
+fn assert_stop_ends_a_run_as_control_c_does(request: Request, started: &str) {
     let dir = tempfile::tempdir().expect("temp dir");
     let fifo = dir.path().join("pids");
     let made = std::process::Command::new("/usr/bin/mkfifo")
@@ -1058,7 +1181,7 @@ fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
     let brew = stand_in(
         dir.path(),
         &Stand {
-            upgrade_block: fifo.to_str().expect("a UTF-8 path"),
+            run_block: fifo.to_str().expect("a UTF-8 path"),
             ..EMPTY
         },
     );
@@ -1070,10 +1193,9 @@ fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
         checks: 0,
     };
     let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
-    let request = request(&[formula("zstd"), cask("claude")]);
     let stopper = Stopper::default();
     input_tx
-        .send(Input::Upgrade(request.clone(), stopper.clone()))
+        .send(Input::Run(request.clone(), stopper.clone()))
         .expect("the worker is listening");
     // Opening the FIFO waits for the formulae's run to block.
     let pids = std::fs::read_to_string(&fifo).expect("read the FIFO");
@@ -1082,9 +1204,9 @@ fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
         2,
         "the stand-in wrote {pids:?}"
     );
-    // Quit's cancel is for a check or a plan: an upgrade's brew is left to
-    // its stopper. SIGTERM would end the stand-in without the "Interrupted"
-    // it prints on SIGINT.
+    // Quit's cancel is for a check or a plan: a run's brew is left to its
+    // stopper. SIGTERM would end the stand-in without the "Interrupted" it
+    // prints on SIGINT.
     worker.canceller().cancel();
     stopper.stop();
     drop(input_tx);
@@ -1092,8 +1214,8 @@ fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
     let heard: Vec<Heard> = heard.try_iter().collect();
     assert_eq!(lines(&heard), ["Interrupted"]);
     assert_eq!(
-        upgrades(&heard),
-        [&Upgraded {
+        ends(&heard),
+        [&Ran {
             request,
             runs: vec![
                 (Kind::Formula, Ended::Stopped),
@@ -1102,11 +1224,28 @@ fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
         }]
     );
     assert_eq!(
-        upgrade_args(dir.path()),
-        ["upgrade --yes --formula zstd"],
+        change_args(dir.path()),
+        [started],
         "the casks' run never started"
     );
-    assert_eq!(runs(dir.path()), 2, "the start's check and the upgrade's");
+    assert_eq!(runs(dir.path()), 2, "the start's check and the run's");
+    assert_none_refused(dir.path());
+}
+
+#[test]
+fn stop_ends_an_upgrade_as_control_c_does_and_the_check_follows() {
+    assert_stop_ends_a_run_as_control_c_does(
+        request(&[formula("zstd"), cask("claude")]),
+        "upgrade --yes --formula zstd",
+    );
+}
+
+#[test]
+fn stop_ends_an_install_as_control_c_does_and_the_check_follows() {
+    assert_stop_ends_a_run_as_control_c_does(
+        install(&[formula("hello"), cask("firefox")]),
+        "install --yes --formula hello",
+    );
 }
 
 /// Stop chosen while an upgrade waits behind a check, before the worker
@@ -1124,27 +1263,27 @@ fn a_stop_chosen_before_an_upgrade_starts_holds_for_it_alone() {
         dir.path(),
         &brew,
         &[
-            Input::Upgrade(first.clone(), stopped),
-            Input::Upgrade(second.clone(), Stopper::default()),
+            Input::Run(first.clone(), stopped),
+            Input::Run(second.clone(), Stopper::default()),
         ],
     );
     assert_eq!(
-        upgrades(&heard),
+        ends(&heard),
         [
-            &Upgraded {
+            &Ran {
                 request: first,
                 runs: vec![
                     (Kind::Formula, Ended::Stopped),
                     (Kind::Cask, Ended::Stopped)
                 ],
             },
-            &Upgraded {
+            &Ran {
                 request: second,
                 runs: vec![(Kind::Formula, Ended::Finished)],
             },
         ]
     );
-    assert_eq!(upgrade_args(dir.path()), ["upgrade --yes --formula lz4"]);
+    assert_eq!(change_args(dir.path()), ["upgrade --yes --formula lz4"]);
     assert_eq!(
         runs(dir.path()),
         3,

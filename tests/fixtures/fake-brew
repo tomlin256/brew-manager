@@ -15,11 +15,13 @@
 #   info --json=v2 --installed
 #   upgrade --dry-run --formula|--cask NAME...
 #   upgrade --yes --formula|--cask NAME...
+#   install --dry-run --formula|--cask NAME...
+#   install --yes --formula|--cask NAME...
 #
 # where no NAME starts with `-`. For any run:
 #
 #   FAKE_BREW_LOG          appends its arguments, one line per run, to this
-#                          file; an upgrade's line adds " |" and its
+#                          file; an upgrade's or install's line adds " |" and its
 #                          SUDO_ASKPASS, HOMEBREW_NO_AUTO_UPDATE and
 #                          HOMEBREW_NO_ENV_HINTS as NAME=VALUE, VALUE `-` for
 #                          unset, and a refused run's is "refused: ARGS"
@@ -29,21 +31,21 @@
 #   FAKE_BREW_INFO_JSON    prints this file on stdout
 #   FAKE_BREW_INFO_EXIT    exits with this status (default 0)
 #
-# For `upgrade --dry-run`, which prints "Would upgrade --formula NAME..." (or
-# --cask) on stdout:
+# For `upgrade --dry-run` and `install --dry-run`, which print "Would upgrade
+# --formula NAME..." (or install, or --cask) on stdout:
 #
 #   FAKE_BREW_DRY_RUN_EXIT exits with this status (default 0), having written
 #                          "Error: the dry-run failed" on stderr if it is not 0
 #
-# For `upgrade --yes`, which writes "==> Upgrading --formula NAME..." (or
-# --cask) on stdout, "Warning: a stand-in upgrades nothing" on stderr, then
-# "==> Upgraded --formula" (or --cask) on stdout:
+# For `upgrade --yes` and `install --yes`, which write "==> Upgrading
+# --formula NAME..." (or Installing, or --cask) on stdout, "Warning: a
+# stand-in upgrades nothing" (or installs) on stderr, then "==> Upgraded
+# --formula" (or Installed, or --cask) on stdout:
 #
 #   FAKE_BREW_FAIL         names a kind, `--formula` or `--cask`: its run then
-#                          writes "Error: the upgrade failed" on stderr and
-#                          exits 1
-#   FAKE_BREW_UPGRADE_BLOCK
-#                          as FAKE_BREW_BLOCK below, in place of the output
+#                          writes "Error: the upgrade failed" (or install) on
+#                          stderr and exits 1
+#   FAKE_BREW_RUN_BLOCK    as FAKE_BREW_BLOCK below, in place of the output
 #
 # For `outdated --json=v2`:
 #
@@ -73,7 +75,7 @@ refuse() {
   if [ -n "$FAKE_BREW_LOG" ]; then
     echo "refused: $*" >> "$FAKE_BREW_LOG"
   fi
-  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_UPGRADE_BLOCK"; do
+  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_RUN_BLOCK"; do
     if [ -n "$fifo" ]; then
       echo "unexpected arguments: $*" > "$fifo"
     fi
@@ -104,43 +106,49 @@ if [ $# -eq 2 ] && [ "$1" = outdated ] && [ "$2" = --json=v2 ]; then
   command=outdated
 elif [ $# -eq 3 ] && [ "$1" = info ] && [ "$2" = --json=v2 ] && [ "$3" = --installed ]; then
   command=info
-elif [ $# -ge 4 ] && [ "$1" = upgrade ] && { [ "$2" = --dry-run ] || [ "$2" = --yes ]; } &&
+elif [ $# -ge 4 ] && { [ "$1" = upgrade ] || [ "$1" = install ]; } &&
+  { [ "$2" = --dry-run ] || [ "$2" = --yes ]; } &&
   { [ "$3" = --formula ] || [ "$3" = --cask ]; }; then
   command=${2#--}
 else
   refuse "$@"
 fi
 
-if [ "$1" = upgrade ]; then
+if [ "$1" = upgrade ] || [ "$1" = install ]; then
+  verb=$1
   kind=$3
   shift 3
   for name in "$@"; do
     case "$name" in
-      -*) refuse upgrade "--$command" "$kind" "$@" ;;
+      -*) refuse "$verb" "--$command" "$kind" "$@" ;;
     esac
   done
   if [ -n "$FAKE_BREW_LOG" ]; then
-    echo "upgrade --$command $kind $* | SUDO_ASKPASS=${SUDO_ASKPASS--}" \
+    echo "$verb --$command $kind $* | SUDO_ASKPASS=${SUDO_ASKPASS--}" \
       "HOMEBREW_NO_AUTO_UPDATE=${HOMEBREW_NO_AUTO_UPDATE--}" \
       "HOMEBREW_NO_ENV_HINTS=${HOMEBREW_NO_ENV_HINTS--}" >> "$FAKE_BREW_LOG"
   fi
   if [ "$command" = dry-run ]; then
-    echo "Would upgrade $kind $*"
+    echo "Would $verb $kind $*"
     if [ "${FAKE_BREW_DRY_RUN_EXIT:-0}" != 0 ]; then
       echo "Error: the dry-run failed" >&2
     fi
     exit "${FAKE_BREW_DRY_RUN_EXIT:-0}"
   fi
-  if [ -n "$FAKE_BREW_UPGRADE_BLOCK" ]; then
-    block "$FAKE_BREW_UPGRADE_BLOCK"
+  if [ -n "$FAKE_BREW_RUN_BLOCK" ]; then
+    block "$FAKE_BREW_RUN_BLOCK"
   fi
-  echo "==> Upgrading $kind $*"
-  echo "Warning: a stand-in upgrades nothing" >&2
+  case $verb in
+    upgrade) doing=Upgrading did=Upgraded ;;
+    install) doing=Installing did=Installed ;;
+  esac
+  echo "==> $doing $kind $*"
+  echo "Warning: a stand-in ${verb}s nothing" >&2
   if [ "$FAKE_BREW_FAIL" = "$kind" ]; then
-    echo "Error: the upgrade failed" >&2
+    echo "Error: the $verb failed" >&2
     exit 1
   fi
-  echo "==> Upgraded $kind"
+  echo "==> $did $kind"
   exit 0
 fi
 

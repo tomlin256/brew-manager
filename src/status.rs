@@ -8,10 +8,11 @@
 // =============================================================================
 
 //! What the menu shows: the last good result, the last failure, and whether
-//! a check or an upgrade is running.
+//! a check, an upgrade or an install is running.
 
 use crate::brew::Package;
 use crate::relations::Relations;
+use crate::request::Verb;
 use std::time::SystemTime;
 
 /// A check that gave a result.
@@ -36,8 +37,8 @@ pub struct Status {
     pub failure: Option<String>,
     /// Whether a check is running.
     pub running: bool,
-    /// Whether an upgrade is running.
-    pub upgrading: bool,
+    /// The upgrade or install running, if one is: what it does.
+    pub changing: Option<Verb>,
 }
 
 impl Status {

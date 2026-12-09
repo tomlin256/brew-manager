@@ -14,19 +14,21 @@
 //! ```text
 //! 76 updates available
 //! Checked 10:31                    "Checking…" while a check runs,
-//!                                  "Upgrading…" while an upgrade runs
+//!                                  "Upgrading…" while an upgrade runs,
+//!                                  "Installing…" while an install runs
 //! ──────────────
 //! Formulae (73)                ▸   ada-url 4.0.0_1 → 4.1.1_1, …
 //! Casks (3)                    ▸   claude 1.9659.2 → 18.35363.2, …
 //! ──────────────
 //! Upgrade…                    ⌘U   enabled while an unpinned package is
-//!                                  outdated or an upgrade runs
+//!                                  outdated or an upgrade or install runs
 //! Check Now                   ⌘R
 //! Open Log                    ⌘L   only while the app writes its log file
 //! Quit Brew Manager           ⌘Q
 //! ```
 
 use crate::brew::{Kind, Package};
+use crate::request::Verb;
 use crate::status::Status;
 use std::time::SystemTime;
 
@@ -207,13 +209,16 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         (None, None) => info("Checking…"),
     }
     let checked = |good_at: SystemTime| time.format(good_at, time.is_earlier_day(good_at, now));
-    match (&status.last_good, status.running) {
-        _ if status.upgrading => info("Upgrading…"),
-        (_, true) if status.last_good.is_some() || status.failure.is_some() => info("Checking…"),
-        (Some(good), false) if status.failure.is_some() => {
+    match (status.changing, &status.last_good, status.running) {
+        (Some(Verb::Upgrade), _, _) => info("Upgrading…"),
+        (Some(Verb::Install), _, _) => info("Installing…"),
+        (None, _, true) if status.last_good.is_some() || status.failure.is_some() => {
+            info("Checking…");
+        }
+        (None, Some(good), false) if status.failure.is_some() => {
             info(&format!("Last good check {}", checked(good.at)));
         }
-        (Some(good), false) => info(&format!("Checked {}", checked(good.at))),
+        (None, Some(good), false) => info(&format!("Checked {}", checked(good.at))),
         _ => {}
     }
 
@@ -238,7 +243,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         }
     }
     let mut upgrade = Item::action("Upgrade…", Action::Upgrade, 'u');
-    upgrade.enabled = status.upgrading || status.upgradable().next().is_some();
+    upgrade.enabled = status.changing.is_some() || status.upgradable().next().is_some();
     entries.push(Entry::Item(upgrade));
     entries.push(Entry::Item(Item::action(
         "Check Now",
@@ -437,7 +442,7 @@ mod tests {
             }),
             failure: None,
             running: false,
-            upgrading: false,
+            changing: None,
         }
     }
 
@@ -461,14 +466,18 @@ mod tests {
     }
 
     /// A status in each state the menu shows: before any check, up to date,
-    /// with updates, after a failed check, and during an upgrade.
-    fn every_state() -> [(&'static str, Status); 5] {
+    /// with updates, after a failed check, and during an upgrade or install.
+    fn every_state() -> [(&'static str, Status); 6] {
         let failed = Status {
             failure: Some("no network".to_owned()),
             ..good(mixed(), at(10, 31))
         };
         let upgrading = Status {
-            upgrading: true,
+            changing: Some(Verb::Upgrade),
+            ..good(mixed(), at(10, 31))
+        };
+        let installing = Status {
+            changing: Some(Verb::Install),
             ..good(mixed(), at(10, 31))
         };
         [
@@ -477,6 +486,7 @@ mod tests {
             ("with updates", good(mixed(), at(10, 31))),
             ("failed", failed),
             ("upgrading", upgrading),
+            ("installing", installing),
         ]
     }
 
@@ -763,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_is_enabled_while_an_unpinned_package_is_outdated_or_an_upgrade_runs() {
+    fn upgrade_is_enabled_while_an_unpinned_package_is_outdated_or_a_run_goes_on() {
         let upgrade = |status: &Status| {
             let entries = menu(status);
             let upgrade = item(&entries, "Upgrade…");
@@ -778,22 +788,45 @@ mod tests {
         assert!(!upgrade(&good(pinned, at(10, 31))));
         assert!(!upgrade(&good(vec![], at(10, 31))));
         assert!(!upgrade(&Status::default()), "before any check");
-        let upgrading = Status {
-            upgrading: true,
-            ..good(vec![], at(10, 31))
-        };
-        assert!(upgrade(&upgrading), "the window shows the upgrade");
+        for verb in [Verb::Upgrade, Verb::Install] {
+            let running = Status {
+                changing: Some(verb),
+                ..good(vec![], at(10, 31))
+            };
+            assert!(upgrade(&running), "the window shows the {verb:?}");
+        }
     }
 
     #[test]
     fn upgrading_shows_while_an_upgrade_runs() {
         let status = Status {
-            upgrading: true,
+            changing: Some(Verb::Upgrade),
             ..good(mixed(), at(10, 31))
         };
         assert_eq!(
             titles(&menu(&status))[..2],
             ["2 updates available", "Upgrading…"]
+        );
+    }
+
+    #[test]
+    fn installing_shows_while_an_install_runs() {
+        let status = Status {
+            changing: Some(Verb::Install),
+            ..good(mixed(), at(10, 31))
+        };
+        assert_eq!(
+            titles(&menu(&status))[..2],
+            ["2 updates available", "Installing…"]
+        );
+        let first = Status {
+            changing: Some(Verb::Install),
+            ..Status::default()
+        };
+        assert_eq!(
+            titles(&menu(&first))[..2],
+            ["Checking…", "Installing…"],
+            "before any check"
         );
     }
 

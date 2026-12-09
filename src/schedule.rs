@@ -24,14 +24,15 @@
 //!   after its finish, so the running check knows, and so does the last one
 //!   if it finished after. A tie on the clock starts the check, since it
 //!   cannot say which came first.
-//! - The end of an upgrade starts a check at once, even just after a check:
-//!   the worker runs upgrades and checks one at a time, so the one before
-//!   cannot have seen it.
+//! - The end of an upgrade or install starts a check at once, even just
+//!   after a check: the worker runs them and checks one at a time, so the
+//!   one before cannot have seen it.
 //! - Each Homebrew change restarts a quiet timer; a check starts when it
 //!   expires. Changes during a check count.
 //! - A wall clock earlier than the time a wait started from makes the check
 //!   due: the clock was moved back.
 
+use crate::request::Verb;
 use std::time::{Duration, SystemTime};
 
 /// How long Homebrew must be quiet after a change before a check.
@@ -60,6 +61,8 @@ pub enum Trigger {
     AlertsAllowed,
     /// An upgrade ended.
     Upgraded,
+    /// An install ended.
+    Installed,
 }
 
 /// A check that is due `after` the time `from`, or at once if the wall clock
@@ -97,8 +100,8 @@ pub struct Schedule {
     check_now: bool,
     /// Alerts became allowed and no check has decided its alerts since.
     alerts_allowed: bool,
-    /// An upgrade ended and no check has started since.
-    upgraded: bool,
+    /// An upgrade or install ended and no check has started since: which.
+    ran: Option<Verb>,
     /// When the quiet timer expires, if Homebrew changed.
     quiet_until: Option<SystemTime>,
 }
@@ -114,7 +117,7 @@ impl Schedule {
             failures: 0,
             check_now: false,
             alerts_allowed: false,
-            upgraded: false,
+            ran: None,
             quiet_until: None,
         }
     }
@@ -161,9 +164,9 @@ impl Schedule {
         }
     }
 
-    /// An upgrade ended: a check is due at once.
-    pub fn upgraded(&mut self) {
-        self.upgraded = true;
+    /// An upgrade or install, as `verb` says, ended: a check is due at once.
+    pub fn ran(&mut self, verb: Verb) {
+        self.ran = Some(verb);
     }
 
     /// Homebrew changed at `at`: the quiet timer restarts from then.
@@ -182,7 +185,7 @@ impl Schedule {
         self.running = Some(now);
         self.check_now = false;
         self.alerts_allowed = false;
-        self.upgraded = false;
+        self.ran = None;
         if self
             .quiet_until
             .is_some_and(|until| quiet_expired(until, now))
@@ -197,8 +200,11 @@ impl Schedule {
         let Some(next) = self.next else {
             return Some(Trigger::Start);
         };
-        if self.upgraded {
-            return Some(Trigger::Upgraded);
+        if let Some(verb) = self.ran {
+            return Some(match verb {
+                Verb::Upgrade => Trigger::Upgraded,
+                Verb::Install => Trigger::Installed,
+            });
         }
         if self.check_now {
             return Some(Trigger::CheckNow);
@@ -458,9 +464,19 @@ mod tests {
     #[test]
     fn an_upgrade_starts_a_check_at_once_even_just_after_a_check() {
         let mut schedule = after_one_good_check();
-        schedule.upgraded();
+        schedule.ran(Verb::Upgrade);
         assert_eq!(schedule.next_wake(t(1)), Duration::ZERO);
         assert_eq!(schedule.start_due(t(1)), Some(Trigger::Upgraded));
+        schedule.finished(true, t(2));
+        assert_eq!(schedule.start_due(t(3)), None);
+    }
+
+    #[test]
+    fn an_install_starts_a_check_at_once_even_just_after_a_check() {
+        let mut schedule = after_one_good_check();
+        schedule.ran(Verb::Install);
+        assert_eq!(schedule.next_wake(t(1)), Duration::ZERO);
+        assert_eq!(schedule.start_due(t(1)), Some(Trigger::Installed));
         schedule.finished(true, t(2));
         assert_eq!(schedule.start_due(t(3)), None);
     }
@@ -470,7 +486,7 @@ mod tests {
         let mut schedule = after_one_good_check();
         // The upgrade ran from t(10) to t(100); the press at t(50) waited in
         // the worker's inputs until the check after it had finished.
-        schedule.upgraded();
+        schedule.ran(Verb::Upgrade);
         assert_eq!(schedule.start_due(t(100)), Some(Trigger::Upgraded));
         schedule.finished(true, t(105));
         schedule.check_now(t(50));
@@ -482,7 +498,7 @@ mod tests {
         let mut schedule = after_one_good_check();
         let due = INTERVAL.as_secs();
         // The upgrade ran from before the check fell due until after.
-        schedule.upgraded();
+        schedule.ran(Verb::Upgrade);
         assert_eq!(schedule.start_due(t(due + 100)), Some(Trigger::Upgraded));
         schedule.finished(true, t(due + 101));
         assert_eq!(schedule.start_due(t(due + 102)), None);

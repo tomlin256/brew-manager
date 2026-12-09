@@ -16,8 +16,8 @@
 use brew_manager::app::window::{self, Sheets, TITLE, Upgrades};
 use brew_manager::brew::{Kind, Package};
 use brew_manager::relations::{self, Key};
+use brew_manager::request::{Ended, Plan, Ran, Request};
 use brew_manager::status::{GoodCheck, Status};
-use brew_manager::upgrade::{Ended, Plan, Request, Upgraded};
 use brew_manager::window_model::{Button, Confirmation, OUTPUT_LINES, Phase};
 use brew_manager::worker::{Canceller, Input, Stopper};
 use objc2::MainThreadMarker;
@@ -98,7 +98,7 @@ fn status(secs: u64, packages: Vec<Package>) -> Status {
         }),
         failure: None,
         running: false,
-        upgrading: false,
+        changing: None,
     }
 }
 
@@ -214,7 +214,7 @@ fn upgrading(mtm: MainThreadMarker) -> (Fixture, Request, Stopper) {
     let (fixture, request) = asking(mtm);
     fixture.upgrades.planned(&plan(&request));
     fixture.upgrades.answer_box(true);
-    let Ok(Input::Upgrade(sent, stopper)) = fixture.inputs.try_recv() else {
+    let Ok(Input::Run(sent, stopper)) = fixture.inputs.try_recv() else {
         panic!("Upgrade in the box sent no upgrade");
     };
     assert_eq!(sent, request);
@@ -411,14 +411,14 @@ fn output_lines_append_to_the_text_view(mtm: MainThreadMarker) {
     let (fixture, request, _) = upgrading(mtm);
     let upgrades = &fixture.upgrades;
     assert_eq!(text_of(upgrades.output_area()), "");
-    upgrades.upgrade_output("==> Upgrading zstd");
-    upgrades.upgrade_output("Warning: a stand-in upgrades nothing");
+    upgrades.run_output("==> Upgrading zstd");
+    upgrades.run_output("Warning: a stand-in upgrades nothing");
     assert_eq!(
         upgrades.output().string().to_string(),
         "==> Upgrading zstd\nWarning: a stand-in upgrades nothing\n"
     );
 
-    upgrades.upgraded(&Upgraded {
+    upgrades.ran(&Ran {
         request: request.clone(),
         runs: vec![(Kind::Formula, Ended::Finished)],
     });
@@ -446,7 +446,7 @@ fn the_output_keeps_its_last_lines(mtm: MainThreadMarker) {
     let (fixture, _, _) = upgrading(mtm);
     let upgrades = &fixture.upgrades;
     for line in 0..OUTPUT_LINES + 2 {
-        upgrades.upgrade_output(&format!("line {line}"));
+        upgrades.run_output(&format!("line {line}"));
     }
     let text = upgrades.output().string().to_string();
     let lines: Vec<_> = text.lines().collect();
@@ -577,7 +577,7 @@ fn each_phase_shows_its_views(mtm: MainThreadMarker) {
     assert_eq!(upgrades.status().stringValue().to_string(), "Stopping…");
     assert_eq!(buttons(upgrades), [(Button::Stop, false)]);
 
-    upgrades.upgraded(&Upgraded {
+    upgrades.ran(&Ran {
         request,
         runs: vec![(Kind::Formula, Ended::Stopped)],
     });
@@ -667,7 +667,7 @@ fn quit_asks_during_an_upgrade_and_quits_once_it_has_ended(mtm: MainThreadMarker
     assert_eq!(sheet_message(upgrades), None);
     assert!(stopper.stopped(), "Stop and Quit stops the upgrade");
     assert_eq!(fixture.quits.get(), 0, "and waits for it to end");
-    upgrades.upgraded(&Upgraded {
+    upgrades.ran(&Ran {
         request,
         runs: vec![(Kind::Formula, Ended::Stopped)],
     });

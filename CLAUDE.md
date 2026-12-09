@@ -7,7 +7,7 @@ Written in Rust.
 ## Homebrew
 
 - Tests run a stand-in `brew` script, never a real `brew` command that changes the install (`update`, `upgrade`, `install`, `uninstall`, `pin`, `cleanup`), and never `brew upgrade --dry-run`, which fetches bottle manifests into Homebrew's cache. A test or probe that runs the real `brew` sets `HOMEBREW_NO_AUTO_UPDATE=1`, so it neither updates Homebrew nor refreshes its API data. A real upgrade runs only in a plan's Done check, with Rob's go-ahead.
-- `brew upgrade --formula` or `--cask` with no names upgrades every outdated package of that kind. An upgrade's command is built only from an `upgrade::Request`, which holds at least one name and none that starts with `-`.
+- `brew upgrade --formula` or `--cask` with no names upgrades every outdated package of that kind. An upgrade's or install's command is built only from a `request::Request`, which holds at least one name and none that starts with `-`.
 - `brew upgrade` asks before it upgrades unless given `--yes`; with no terminal it does not wait for an answer, but goes ahead after an extra dry-run pass (Homebrew 7.0.19: `ask.rb`, `install.rb`). The app passes `--yes`.
 - `brew outdated` auto-updates: it refreshes the API data when that is older than 450 s, and runs `brew update --auto-update` once a day. With stdout piped, that update reports on stderr, so stdout holds only the JSON (Homebrew 7.0.19: `Library/Homebrew/utils/auto-update.sh`, `cmd/update-report.rb`).
 - A login item gets launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`): run `brew` by absolute path, never by name.

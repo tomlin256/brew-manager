@@ -11,7 +11,7 @@ A macOS menu bar app that tells you when Homebrew packages can be upgraded, and 
 | Unpinned packages outdated | `shippingbox.fill` | `!` | 76 updates available |
 | Last check failed | `shippingbox` | `?` | Check failed: *reason* |
 
-Below the header come the time of the last good check ("Upgrading…" while an upgrade runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the Upgrade window, and is enabled while an unpinned package is outdated or an upgrade runs; Check Now (⌘R) checks at once; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade runs.
+Below the header come the time of the last good check ("Upgrading…" while an upgrade runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the Upgrade window, and is enabled while an unpinned package is outdated or an upgrade runs; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade runs.
 
 ## Upgrading
 
@@ -111,7 +111,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 |---|---|
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
-| `~/Library/Logs/brew-manager.log` | a line for each check and each `brew upgrade` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it; run from a terminal, it logs there |
+| `~/Library/Logs/brew-manager.log` | a line for each check and each `brew upgrade` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. Run from a terminal, the app logs there, and its menu has no Open Log |
 
 ## Command line
 
@@ -129,7 +129,7 @@ The gate, which CI runs on `macos-latest` for each push:
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade`, `--dry-run` included; the one test that runs the real brew (`brew outdated`, then `brew info`) sets `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown. A test makes a disk image and mounts it, hidden from Finder, then ejects it.
+The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade`, `--dry-run` included; the one test that runs the real brew (`brew outdated`, then `brew info`) sets `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown, and no test opens the log in another app: Open Log's tests count its calls. A test makes a disk image and mounts it, hidden from Finder, then ejects it.
 
 ### Disk image and releases
 

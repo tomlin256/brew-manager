@@ -164,14 +164,20 @@ fn check_once_with_a_bad_config_exits_1_naming_the_key() {
     }
 }
 
-/// The app as the bare binary, with `home` as HOME and stderr to `stderr`.
-fn bare_app(home: &std::path::Path, stderr: Stdio) -> std::process::Child {
+/// The app as the bare binary, with `home` as HOME, stderr to `stderr`, and
+/// the stand-in's settings in `env`.
+fn bare_app(
+    home: &std::path::Path,
+    stderr: Stdio,
+    env: &[(&str, std::ffi::OsString)],
+) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_brew-manager"))
         .arg("--config")
         .arg(home.join("config.toml"))
         .arg("--brew")
         .arg(fixtures().join("fake-brew"))
         .envs([json("outdated-pinned.json")])
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .env("HOME", home)
         .stdout(Stdio::null())
         .stderr(stderr)
@@ -179,30 +185,43 @@ fn bare_app(home: &std::path::Path, stderr: Stdio) -> std::process::Child {
         .expect("brew-manager starts")
 }
 
-/// What the log says when notifications are off, after a line's time stamp.
-fn notifications_off() -> String {
-    format!(" {}", brew_manager::app::notifications::NO_BUNDLE)
+/// Makes a FIFO at `path`.
+fn mkfifo(path: &std::path::Path) {
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", path.display());
 }
 
-/// The first of `lines` that says notifications are off or is the first
-/// check's line. The bare binary logs that notifications are off at start,
-/// and the first check's line once that check ends, so the reading stops by
-/// then.
+/// The first of `lines` that says notifications are off, is a check's line,
+/// or says the log was made again. The bare binary logs that notifications
+/// are off at start, and the first check's line once that check ends, so the
+/// reading stops by then.
 fn first_line_of_note(lines: impl Iterator<Item = std::io::Result<String>>) -> Option<String> {
-    let off = notifications_off();
+    let off = format!(" {}", brew_manager::app::notifications::NO_BUNDLE);
+    let made_again = format!(" {}", brew_manager::log_file::MADE_AGAIN);
     lines
         .map(|line| line.expect("the log is UTF-8"))
-        .find(|line| line.ends_with(&off) || line.contains(" check ("))
+        .find(|line| {
+            line.ends_with(&off) || line.contains(" check (") || line.ends_with(&made_again)
+        })
+}
+
+/// `found` is `text` after a time stamp and a space.
+fn assert_stamped(found: Option<String>, text: &str) {
+    let line = found.expect("a log line before the app ended");
+    let stamp = line
+        .strip_suffix(text)
+        .and_then(|stamp| stamp.strip_suffix(' '))
+        .unwrap_or_else(|| panic!("{line}"));
+    assert_eq!(stamp.len(), "2026-12-05T14:43:40Z".len(), "{line}");
+    assert!(stamp.ends_with('Z'), "{line}");
 }
 
 /// `found` says notifications are off, after a time stamp.
 fn assert_notifications_off(found: Option<String>) {
-    let line = found.expect("a log line before the app ended");
-    let stamp = line
-        .strip_suffix(&notifications_off())
-        .unwrap_or_else(|| panic!("{line}"));
-    assert_eq!(stamp.len(), "2026-12-05T14:43:40Z".len(), "{line}");
-    assert!(stamp.ends_with('Z'), "{line}");
+    assert_stamped(found, brew_manager::app::notifications::NO_BUNDLE);
 }
 
 /// The app as the bare binary, which has no bundle identifier and so cannot
@@ -212,7 +231,7 @@ fn assert_notifications_off(found: Option<String>) {
 fn the_bare_app_logs_that_notifications_are_off() {
     use std::io::{BufRead as _, BufReader};
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut app = bare_app(dir.path(), Stdio::piped());
+    let mut app = bare_app(dir.path(), Stdio::piped(), &[]);
     let found =
         first_line_of_note(BufReader::new(app.stderr.take().expect("stderr is piped")).lines());
     app.kill().expect("the app is stopped");
@@ -223,20 +242,17 @@ fn the_bare_app_logs_that_notifications_are_off() {
 }
 
 /// The app started as Finder starts it, with stderr on the null device,
-/// writes its log to the log file under HOME. The file is a FIFO, so the
-/// test reads each line as it comes, and nothing polls.
+/// writes its log to the log file under HOME, and finds it there: no line
+/// says it was made again. The file is a FIFO, so the test reads each line
+/// as it comes, and nothing polls.
 #[test]
 fn the_app_started_with_stderr_on_the_null_device_logs_to_its_file() {
     use std::io::{BufRead as _, BufReader};
     let dir = tempfile::tempdir().expect("temp dir");
     let log = brew_manager::log_file::path(dir.path());
     std::fs::create_dir_all(log.parent().expect("the log is in a folder")).expect("its folder");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(&log)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success(), "mkfifo {}", log.display());
-    let mut app = bare_app(dir.path(), Stdio::null());
+    mkfifo(&log);
+    let mut app = bare_app(dir.path(), Stdio::null(), &[]);
     // Opening the FIFO waits until the app opens it to write. The reading
     // end stays open until the app has ended, so no write of its fails.
     let read = std::fs::File::open(&log).map(|fifo| {
@@ -248,4 +264,75 @@ fn the_app_started_with_stderr_on_the_null_device_logs_to_its_file() {
     let (found, lines) = read.expect("open the FIFO");
     drop(lines);
     assert_notifications_off(found);
+}
+
+/// A running app, stopped when dropped, so a test that fails part way
+/// leaves none running.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Both fail only once the app has ended and been reaped.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The app started as Finder starts it keeps its log at the log file's path:
+/// when the log is replaced while the first check waits in the stand-in
+/// brew, the check's line goes to a log made again at the path, after a line
+/// that says so, and no line of note goes to the log before. Each log is a
+/// FIFO, and the stand-in writes its pids to one once the check waits in it,
+/// so the test reads each line as it comes, and nothing polls.
+#[test]
+fn a_log_replaced_while_the_app_runs_is_made_again() {
+    use brew_manager::sys::{self, Signal};
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log = brew_manager::log_file::path(dir.path());
+    std::fs::create_dir_all(log.parent().expect("the log is in a folder")).expect("its folder");
+    mkfifo(&log);
+    let pids = dir.path().join("pids");
+    mkfifo(&pids);
+    let app = Running(bare_app(
+        dir.path(),
+        Stdio::null(),
+        &[("FAKE_BREW_BLOCK", pids.clone().into_os_string())],
+    ));
+    // Each log stays open for reading until the app has ended, so no write
+    // of its fails. Opening the first waits until the app opens it to write.
+    let mut before = BufReader::new(File::open(&log).expect("open the first log")).lines();
+    assert_notifications_off(first_line_of_note(before.by_ref()));
+    let written = std::fs::read_to_string(&pids).expect("read the stand-in's pids");
+    let brew: u32 = written
+        .split_whitespace()
+        .next()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("the stand-in wrote {written:?}"));
+    std::fs::remove_file(&log).expect("the first log is removed");
+    mkfifo(&log);
+    // Opened without waiting for a writer, so the app's opening it to write
+    // does not wait for a reader either.
+    let _waiting = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&log)
+        .expect("open the second log");
+    // Interrupted, the stand-in exits, and the check, failed, logs its line.
+    sys::kill_group(brew, Signal::Int).expect("the stand-in is interrupted");
+    // The first log ends once the app has moved stderr off it.
+    assert_eq!(
+        first_line_of_note(before.by_ref()),
+        None,
+        "a line of note went to the log before"
+    );
+    // The app has the second log open to write, so opening it does not wait.
+    let mut after = BufReader::new(File::open(&log).expect("open the second log")).lines();
+    let first = after.next().map(|line| line.expect("the log is UTF-8"));
+    assert_stamped(first, brew_manager::log_file::MADE_AGAIN);
+    let checked = first_line_of_note(after.by_ref()).expect("the check's line");
+    assert!(checked.contains(" check (Start): failed: "), "{checked}");
+    drop(app);
 }

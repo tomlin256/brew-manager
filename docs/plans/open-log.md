@@ -2,7 +2,7 @@
 
 Closes [#5](https://github.com/tomlin256/brew-manager/issues/5).
 
-Status: proposed 2026-12-09, for your approval.
+Status: approved 2026-12-09, with decisions 1 to 3 as recommended; in progress.
 
 ## Goal
 
@@ -144,3 +144,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `feat(#5): make the log again when it is removed or moved` | `is_file_at` compares device and inode, a symlink at the path followed: nothing at the path is false, and any other failure to look there is the error, so `reopen_if_moved` returns it and makes nothing. `reopen_if_moved` writes the made-again line through the new file before it points stderr there, so a log it cannot write leaves stderr where it was. `start` records the path in a `OnceLock`, which `write` reads. Added: `clippy::print_stderr` is denied in the library and allowed only on `log_file::write`, so a log line printed any other way fails the gate, and CLAUDE.md need not say so (step 3). Added: `tests/cli.rs` `a_log_replaced_while_the_app_runs_is_made_again`. While the first check waits in the stand-in brew, the test replaces the log, a FIFO, with another, interrupts the stand-in, and reads the check's line from the log made again, after the made-again line, and no line of note from the log before. So the gate checks `start` and `write` too, not only the Done check. `first_line_of_note` also stops at a made-again line, which is how the null-device test checks there is none. Mutants, each test run alone under a 60 s watchdog, control green, all 13 killed: the inode ignored (also the folder test, as the folder is on the same device); nothing at the path taken for the log; another failure taken for not the log; the log always made again (also both FIFO tests); no made-again line; the line stamped with the time now; stderr not pointed at the new log; its folder not made; `write` not making it again; `start` recording nothing; `start` recording whatever stderr is (the piped test); `start` not redirecting (both FIFO tests hang); the check's line through `eprintln!` (the end-to-end test, and clippy fails). Ran as no mutant: the device half of the comparison, as no test has two devices to compare. Gate green, 363 tests |

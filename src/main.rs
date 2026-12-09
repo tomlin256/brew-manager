@@ -150,10 +150,12 @@ fn main() -> ExitCode {
         Ok(Command::App(paths)) => {
             // Finder, `open` and Login Items start the app with stderr on the
             // null device: its log then goes to the file that launchd sends
-            // the agent's stderr to. A failure goes unreported: stderr is
-            // still the null device, and nothing else is open yet.
+            // the agent's stderr to. Either way, that file is made again if it
+            // is removed or moved while the app runs. A failure goes
+            // unreported: stderr is still the null device, and nothing else
+            // is open yet.
             if let Ok(home) = config::home() {
-                let _ = log_file::redirect_if_null(&home);
+                let _ = log_file::start(&home);
             }
             app::run(worker::Settings {
                 config_file: paths.config_file(),

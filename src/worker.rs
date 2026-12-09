@@ -20,6 +20,7 @@
 use crate::alerts;
 use crate::brew::{self, Group, Package, Run, RunError, Timeouts};
 use crate::config::{self, Config};
+use crate::log_file;
 use crate::relations::{self, Relations};
 use crate::schedule::{Schedule, Trigger};
 use crate::status::Status;
@@ -356,7 +357,7 @@ fn run(
             // their own (see `Schedule::alerts_allowed`).
             let finished = time_on(settings.clock, now);
             alert(settings, &mut outcome, &mut observer);
-            eprintln!("{}", log_line(finished, trigger, &outcome.result));
+            log_file::write(&log_line(finished, trigger, &outcome.result));
             if let Some(config) = &outcome.config {
                 schedule.set_interval(config.check_interval);
             }
@@ -468,10 +469,11 @@ fn dry_run(
         Ok(_) => "ok".to_owned(),
         Err(reason) => format!("failed: {}", one_line(reason)),
     };
-    eprintln!(
-        "{}",
-        run_log_line(time_on(settings.clock, now), &command, &ended)
-    );
+    log_file::write(&run_log_line(
+        time_on(settings.clock, now),
+        &command,
+        &ended,
+    ));
     result.map_err(|reason| format!("{command} failed: {reason}"))
 }
 
@@ -498,7 +500,7 @@ fn run_upgrade(
             };
             let command = format!("brew upgrade --yes {}", batch.args());
             let at = time_on(settings.clock, now);
-            eprintln!("{}", run_log_line(at, &command, &ended_text(&ended)));
+            log_file::write(&run_log_line(at, &command, &ended_text(&ended)));
             (batch.kind(), ended)
         })
         .collect();

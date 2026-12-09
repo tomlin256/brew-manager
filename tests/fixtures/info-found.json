@@ -1,0 +1,923 @@
+{
+  "formulae": [
+    {
+      "name": "arrayfire",
+      "full_name": "arrayfire",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "versioned_formulae": [],
+      "desc": "General purpose GPU library",
+      "license": "BSD-3-Clause",
+      "homepage": "https://arrayfire.com",
+      "versions": {
+        "stable": "3.10.1",
+        "head": null,
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://github.com/arrayfire/arrayfire/releases/download/v3.10.1/arrayfire-full-3.10.1.tar.bz2",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "e8fca89c71e268ecd2ed392e46149b30e88c5aa8807ecfd45402e09de2bacb11"
+        }
+      },
+      "patches": [
+        {
+          "strip": "p1",
+          "file": "Patches/arrayfire/fmt-11.patch",
+          "resolves": [
+            {
+              "type": "defect",
+              "id": "https://github.com/arrayfire/arrayfire/issues/3596"
+            }
+          ]
+        },
+        {
+          "strip": "p1",
+          "url": "https://github.com/arrayfire/arrayfire/commit/a19abf55660c63f21fdb1f9c24d03e857def2446.patch?full_index=1",
+          "sha256": "6cef40ccb4bad3c4224f193c46990190643f00ee7e9b0befc3b0fd9b95154820",
+          "resolves": [
+            {
+              "type": "defect",
+              "id": "https://github.com/arrayfire/arrayfire/pull/3710"
+            }
+          ]
+        }
+      ],
+      "local_patch_checksums": {
+        "Patches/arrayfire/fmt-11.patch": "0c4cd4a3f4c371f4c30499976bfc0769fec874ca3758a0e32628694b53377048"
+      },
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": null,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 1,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any",
+              "url": "https://ghcr.io/v2/homebrew/core/arrayfire/blobs/sha256:106384a47dbb5001bc6c66c6522d88693ff94fbce9e301783ad917e1aed22737",
+              "sha256": "106384a47dbb5001bc6c66c6522d88693ff94fbce9e301783ad917e1aed22737"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [
+        "boost",
+        "cmake",
+        "doxygen",
+        "opencl-clhpp-headers"
+      ],
+      "dependencies": [
+        "clblast",
+        "fftw",
+        "fmt",
+        "openblas",
+        "spdlog"
+      ],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [
+        {
+          "llvm": "build"
+        }
+      ],
+      "uses_from_macos_bounds": [
+        {}
+      ],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [],
+      "linked_keg": null,
+      "pinned": false,
+      "outdated": false,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "e9f60ef1e0c5019d6b97288e164a3c238d2faf9a",
+      "ruby_source_path": "Formula/a/arrayfire.rb",
+      "ruby_source_checksum": {
+        "sha256": "27f35e09c51922e99b69a2f1c4b9cd1caccd768c084eb11b8c3c899d37d13f53"
+      }
+    },
+    {
+      "name": "gh",
+      "full_name": "gh",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "versioned_formulae": [],
+      "desc": "GitHub command-line tool",
+      "license": "MIT",
+      "homepage": "https://cli.github.com/",
+      "versions": {
+        "stable": "2.106.1",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://github.com/cli/cli/archive/refs/tags/v2.106.1.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "d466990f0fd150049e82d780b4144f950bc40c1e163945f42909a26d7a882544"
+        },
+        "head": {
+          "url": "https://github.com/cli/cli.git",
+          "branch": "trunk",
+          "using": null
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": 1,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 0,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any_skip_relocation",
+              "url": "https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:def67c635ff2b7157e9c44dd22763eb4799473d73beb0cd189bf5a090d1ce463",
+              "sha256": "def67c635ff2b7157e9c44dd22763eb4799473d73beb0cd189bf5a090d1ce463"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [
+        "go"
+      ],
+      "dependencies": [],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [
+        {
+          "sbom": "/opt/homebrew/Cellar/gh/2.95.0/sbom.spdx.json",
+          "version": "2.95.0",
+          "used_options": [],
+          "built_as_bottle": true,
+          "poured_from_bottle": true,
+          "time": 1782040072,
+          "runtime_dependencies": [],
+          "installed_on_request": true
+        }
+      ],
+      "linked_keg": "2.95.0",
+      "pinned": false,
+      "outdated": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "e9f60ef1e0c5019d6b97288e164a3c238d2faf9a",
+      "ruby_source_path": "Formula/g/gh.rb",
+      "ruby_source_checksum": {
+        "sha256": "80683f1e9a69c0f20734eec2ea940eb1b7fb808000f494cdb3aac3a4063808de"
+      }
+    },
+    {
+      "name": "go",
+      "full_name": "go",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [
+        "go@1.27",
+        "golang",
+        "google-go"
+      ],
+      "versioned_formulae": [
+        "go@1.26",
+        "go@1.25",
+        "go@1.24",
+        "go@1.23",
+        "go@1.22"
+      ],
+      "desc": "Open source programming language to build simple/reliable/efficient software",
+      "license": "BSD-3-Clause",
+      "homepage": "https://go.dev/",
+      "versions": {
+        "stable": "1.27.5",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "urls": {
+        "stable": {
+          "url": "https://go.dev/dl/go1.27.5.src.tar.gz",
+          "tag": null,
+          "revision": null,
+          "using": null,
+          "checksum": "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
+        },
+        "head": {
+          "url": "https://go.googlesource.com/go.git",
+          "branch": "master",
+          "using": null
+        }
+      },
+      "patches": [],
+      "local_patch_checksums": {},
+      "revision": 0,
+      "version_scheme": 0,
+      "compatibility_version": 15,
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "bottle": {
+        "stable": {
+          "rebuild": 0,
+          "root_url": "https://ghcr.io/v2/homebrew/core",
+          "files": {
+            "arm64_golden_gate": {
+              "cellar": ":any_skip_relocation",
+              "url": "https://ghcr.io/v2/homebrew/core/go/blobs/sha256:26d67b1ae0bfe5cacd9abdf6c01894f10fd1940df5873b01fc2966ab5e78c86a",
+              "sha256": "26d67b1ae0bfe5cacd9abdf6c01894f10fd1940df5873b01fc2966ab5e78c86a"
+            }
+          }
+        }
+      },
+      "pour_bottle_only_if": null,
+      "keg_only": false,
+      "keg_only_reason": null,
+      "options": [],
+      "build_dependencies": [],
+      "dependencies": [],
+      "test_dependencies": [],
+      "recommended_dependencies": [],
+      "optional_dependencies": [],
+      "no_linkage_dependencies": [],
+      "uses_from_macos": [],
+      "uses_from_macos_bounds": [],
+      "requirements": [
+        {
+          "name": "macos",
+          "cask": null,
+          "download": null,
+          "version": "12",
+          "contexts": [],
+          "specs": [
+            "stable",
+            "head"
+          ]
+        }
+      ],
+      "conflicts_with": [],
+      "conflicts_with_reasons": [],
+      "link_overwrite": [],
+      "caveats": null,
+      "installed": [],
+      "linked_keg": null,
+      "pinned": false,
+      "outdated": false,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "post_install_steps": [],
+      "post_install_defined": false,
+      "service": null,
+      "tap_git_head": "e9f60ef1e0c5019d6b97288e164a3c238d2faf9a",
+      "ruby_source_path": "Formula/g/go.rb",
+      "ruby_source_checksum": {
+        "sha256": "765be79660c3b41aa89feb5aae8fa707694dc61f526077b41e7c7f0c5a03b64c"
+      }
+    }
+  ],
+  "casks": [
+    {
+      "token": "firefox",
+      "full_token": "firefox",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "Mozilla Firefox"
+      ],
+      "desc": "Web browser",
+      "homepage": "https://www.mozilla.org/firefox/",
+      "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0/mac/en-GB/Firefox%20162.0.dmg",
+      "url_specs": {},
+      "version": "162.0",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": null,
+      "installed_time": null,
+      "bundle_version": "16226.12.2",
+      "bundle_short_version": "162.0",
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "0f1180e445edec3046c68f5424f08ca8bc0295b513b055df118776aad9f95554",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "quit": "org.mozilla.firefox"
+            }
+          ]
+        },
+        {
+          "app": [
+            "Firefox.app"
+          ],
+          "target": "/Applications/Firefox.app"
+        },
+        {
+          "command_wrapper": [
+            "firefox",
+            {
+              "executable": "/Applications/Firefox.app/Contents/MacOS/firefox"
+            }
+          ],
+          "target": "/opt/homebrew/bin/firefox"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "/Library/Logs/DiagnosticReports/firefox_*",
+                "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/org.mozilla.firefox.sfl*",
+                "~/Library/Application Support/CrashReporter/firefox_*",
+                "~/Library/Application Support/Firefox",
+                "~/Library/Caches/Firefox",
+                "~/Library/Caches/Mozilla/updates/Applications/Firefox",
+                "~/Library/Caches/org.mozilla.crashreporter",
+                "~/Library/Caches/org.mozilla.firefox",
+                "~/Library/Preferences/org.mozilla.crashreporter.plist",
+                "~/Library/Preferences/org.mozilla.firefox.plist",
+                "~/Library/Saved Application State/org.mozilla.firefox.savedState",
+                "~/Library/WebKit/org.mozilla.firefox"
+              ],
+              "rmdir": [
+                "~/Library/Application Support/Mozilla",
+                "~/Library/Caches/Mozilla",
+                "~/Library/Caches/Mozilla/updates",
+                "~/Library/Caches/Mozilla/updates/Applications"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": null,
+      "depends_on": {
+        "macos": {}
+      },
+      "conflicts_with": {
+        "cask": [
+          "firefox@beta",
+          "firefox@esr"
+        ]
+      },
+      "container": null,
+      "rename": [],
+      "auto_updates": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "tap_git_head": "da9806293fbe601c768647721df0c7784a77c368",
+      "languages": [
+        "ach",
+        "af",
+        "an",
+        "ar",
+        "ast",
+        "az",
+        "be",
+        "bg",
+        "bn",
+        "br",
+        "bs",
+        "ca",
+        "cak",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "dsb",
+        "el",
+        "en-CA",
+        "en-GB",
+        "en",
+        "eo",
+        "es-AR",
+        "es-CL",
+        "es-ES",
+        "es-MX",
+        "et",
+        "eu",
+        "fa",
+        "ff",
+        "fi",
+        "fr",
+        "fur",
+        "fy",
+        "ga",
+        "gd",
+        "gl",
+        "gn",
+        "gu",
+        "he",
+        "hi",
+        "hr",
+        "hsb",
+        "hu",
+        "hy",
+        "ia",
+        "id",
+        "in",
+        "is",
+        "it",
+        "ja",
+        "ka",
+        "kab",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "lij",
+        "lt",
+        "lv",
+        "mk",
+        "mr",
+        "ms",
+        "my",
+        "nb",
+        "ne",
+        "nl",
+        "nn",
+        "oc",
+        "pa-IN",
+        "pl",
+        "pt-BR",
+        "pt",
+        "rm",
+        "ro",
+        "ru",
+        "sat",
+        "sc",
+        "sco",
+        "si",
+        "sk",
+        "skr",
+        "sl",
+        "son",
+        "sq",
+        "sr",
+        "sv",
+        "szl",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tl",
+        "tr",
+        "trs",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "xh",
+        "zh-TW",
+        "zh"
+      ],
+      "ruby_source_path": "Casks/f/firefox.rb",
+      "ruby_source_checksum": {
+        "sha256": "a29b736044881bb691463d80e693c46506c00802c85ac3f5c861af31c0e57465"
+      }
+    },
+    {
+      "token": "firefox@nightly",
+      "full_token": "firefox@nightly",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "Mozilla Firefox Nightly"
+      ],
+      "desc": "Web browser",
+      "homepage": "https://www.mozilla.org/firefox/channel/desktop/#nightly",
+      "url": "https://ftp.mozilla.org/pub/firefox/nightly/2026/12/2026-12-09-08-51-51-mozilla-central-l10n/firefox-164.0a1.en-GB.mac.dmg",
+      "url_specs": {},
+      "version": "164.0a1,2026-12-09-08-51-51",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": null,
+      "installed_time": null,
+      "bundle_version": null,
+      "bundle_short_version": null,
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "a381cc18dcbaef3d709eab1dad143fd40496a80a0a59adffc8735762063a0c7e",
+      "artifacts": [
+        {
+          "app": [
+            "Firefox Nightly.app"
+          ],
+          "target": "/Applications/Firefox Nightly.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "/Library/Logs/DiagnosticReports/firefox_*",
+                "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/org.mozilla.firefox.sfl*",
+                "~/Library/Application Support/CrashReporter/firefox_*",
+                "~/Library/Application Support/Firefox",
+                "~/Library/Caches/Firefox",
+                "~/Library/Caches/Mozilla/updates/Applications/Firefox",
+                "~/Library/Caches/org.mozilla.firefox",
+                "~/Library/Preferences/org.mozilla.firefox.plist",
+                "~/Library/Preferences/org.mozilla.nightly.plist",
+                "~/Library/Saved Application State/org.mozilla.firefox.savedState",
+                "~/Library/WebKit/org.mozilla.firefox"
+              ],
+              "rmdir": [
+                "~/Library/Application Support/Mozilla",
+                "~/Library/Caches/Mozilla",
+                "~/Library/Caches/Mozilla/updates",
+                "~/Library/Caches/Mozilla/updates/Applications"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": null,
+      "depends_on": {
+        "macos": {}
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "tap_git_head": "da9806293fbe601c768647721df0c7784a77c368",
+      "languages": [
+        "ca",
+        "cs",
+        "de",
+        "en-CA",
+        "en-GB",
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pt-BR",
+        "ru",
+        "uk",
+        "zh-TW",
+        "zh"
+      ],
+      "ruby_source_path": "Casks/f/firefox@nightly.rb",
+      "ruby_source_checksum": {
+        "sha256": "807ce473048ab33419363fea055dd365f0392b66de2a8205d118651640ae7b21"
+      }
+    },
+    {
+      "token": "claude",
+      "full_token": "claude",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "Claude"
+      ],
+      "desc": "Anthropic's official Claude AI desktop app",
+      "homepage": "https://claude.com/download",
+      "url": "https://downloads.claude.ai/releases/darwin/universal/18.57950.1/Claude-26d9be8bf6768a2be5278b66ded4d120ac7240a7.zip",
+      "url_specs": {},
+      "version": "18.57950.1,26d9be8bf6768a2be5278b66ded4d120ac7240a7",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": "1.9659.2,390d6ca38de808ca81aeccd2945d9c8be800f47d",
+      "installed_time": 1780142857,
+      "bundle_version": "5.11492.5",
+      "bundle_short_version": "5.11492.5",
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": true,
+      "sha256": "b4d259b53747e8eed8e2c4c7410f1fd61e0c1980bc255482adf3538e6121f2db",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "quit": [
+                "com.anthropic.claudefordesktop",
+                "com.anthropic.claudefordesktop.helper"
+              ]
+            }
+          ]
+        },
+        {
+          "app": [
+            "Claude.app"
+          ],
+          "target": "/Applications/Claude.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Support/Claude",
+                "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.anthropic.claudefordesktop.sfl*",
+                "~/Library/Caches/com.anthropic.claudefordesktop",
+                "~/Library/Caches/com.anthropic.claudefordesktop.ShipIt",
+                "~/Library/HTTPStorages/com.anthropic.claudefordesktop",
+                "~/Library/Logs/Claude",
+                "~/Library/Preferences/com.anthropic.claudefordesktop.plist",
+                "~/Library/Saved Application State/com.anthropic.claudefordesktop.savedState"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": null,
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "13"
+          ]
+        }
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": true,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "tap_git_head": "da9806293fbe601c768647721df0c7784a77c368",
+      "languages": [],
+      "ruby_source_path": "Casks/c/claude.rb",
+      "ruby_source_checksum": {
+        "sha256": "f19621fdbeae64eecd057f68a0c8c7de947be197fb185efd2e4d3866458bf7fb"
+      }
+    },
+    {
+      "token": "firebase-admin",
+      "full_token": "firebase-admin",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "Firebase Admin"
+      ],
+      "desc": "Admin user interface for Firebase",
+      "homepage": "https://firebaseadmin.com/",
+      "url": "https://firebaseadmin.com/downloads/1.0.1/firebase-admin-mac-1.0.1.dmg",
+      "url_specs": {},
+      "version": "1.0.1",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": null,
+      "installed_time": null,
+      "bundle_version": null,
+      "bundle_short_version": null,
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "b1e568815d182cd2d38801ef8d1b48e1ba44c4f3f3d3dc3084827ea19f60b64c",
+      "artifacts": [
+        {
+          "app": [
+            "firebase-admin.app"
+          ],
+          "target": "/Applications/firebase-admin.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Support/firebase-admin",
+                "~/Library/Preferences/com.firebaseadmin.firebase-admin.helper.plist",
+                "~/Library/Preferences/com.firebaseadmin.firebase-admin.plist"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": true,
+      "depends_on": {
+        "macos": {}
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": null,
+      "deprecated": true,
+      "deprecation_date": "2025-06-01",
+      "deprecation_reason": "unmaintained",
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": {
+        "date": "2025-06-01",
+        "because": "unmaintained",
+        "replacement_formula": null,
+        "replacement_cask": null
+      },
+      "disabled": true,
+      "disable_date": "2026-06-01",
+      "disable_reason": "unmaintained",
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": {
+        "date": "2026-06-01",
+        "because": "unmaintained",
+        "replacement_formula": null,
+        "replacement_cask": null
+      },
+      "tap_git_head": "da9806293fbe601c768647721df0c7784a77c368",
+      "languages": [],
+      "ruby_source_path": "Casks/f/firebase-admin.rb",
+      "ruby_source_checksum": {
+        "sha256": "c3406d3c6428d258c39bfdc9c7c9235b176ada820ad5246493f9eee1bf5eef28"
+      }
+    },
+    {
+      "token": "firefly-shimmer",
+      "full_token": "firefly-shimmer",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": [
+        "Firefly Shimmer"
+      ],
+      "desc": "Official wallet for IOTA",
+      "homepage": "https://firefly.iota.org/",
+      "url": "https://github.com/iotaledger/firefly/releases/download/desktop-shimmer-2.2.2/firefly-shimmer-desktop-2.2.2.dmg",
+      "url_specs": {},
+      "version": "2.2.2",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": null,
+      "installed_time": null,
+      "bundle_version": null,
+      "bundle_short_version": null,
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": false,
+      "sha256": "123a710a8e42a717c29df2f96b722e2507b2ee5593aa699893aee4947dedbb06",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "quit": "org.iota.firefly"
+            }
+          ]
+        },
+        {
+          "app": [
+            "Firefly Shimmer.app"
+          ],
+          "target": "/Applications/Firefly Shimmer.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Support/Firefly",
+                "~/Library/Logs/Firefly",
+                "~/Library/Preferences/org.iota.firefly.helper.plist",
+                "~/Library/Preferences/org.iota.firefly.plist",
+                "~/Library/Saved Application State/org.iota.firefly.savedState"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": true,
+      "depends_on": {
+        "macos": {}
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": true,
+      "deprecated": true,
+      "deprecation_date": "2026-11-08",
+      "deprecation_reason": "discontinued",
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": {
+        "date": "2026-11-08",
+        "because": "discontinued",
+        "replacement_formula": null,
+        "replacement_cask": null
+      },
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "tap_git_head": "da9806293fbe601c768647721df0c7784a77c368",
+      "languages": [],
+      "ruby_source_path": "Casks/f/firefly-shimmer.rb",
+      "ruby_source_checksum": {
+        "sha256": "6518c8568983b676733a7173d8a14938ca65b2a7713eb0d3d32f0ac9e9eb0c18"
+      }
+    }
+  ]
+}

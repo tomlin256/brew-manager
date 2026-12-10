@@ -341,8 +341,8 @@ impl Worker {
         Self { thread, running }
     }
 
-    /// A handle that stops the running check or plan, if there is one, as
-    /// Quit does.
+    /// A handle that stops the running check, search or plan, if there is
+    /// one, as Quit does.
     pub fn canceller(&self) -> Canceller {
         Canceller(Arc::clone(&self.running))
     }
@@ -353,7 +353,8 @@ impl Worker {
     }
 }
 
-/// Stops the worker's running check or plan. The default stops nothing.
+/// Stops the worker's running check, search or plan. The default stops
+/// nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Canceller(Arc<Mutex<Option<Group>>>);
 

@@ -7,16 +7,19 @@
 // full license information.
 // =============================================================================
 
-//! The upgrade window: AppKit's drawing of the [`Window`] model, and what
-//! its controls, the worker's answers and Quit do to it. The tree is an
-//! `NSOutlineView` whose items stand for positions in the model's tree, the
-//! upgrade's output an `NSTextView`, and the chicken box and the question
-//! Quit asks during an upgrade are `NSAlert` sheets.
+//! The packages window: AppKit's drawing of the [`Window`] model, and what
+//! its controls, the worker's answers and Quit do to it. A segmented control
+//! along its top chooses the tab. The Upgrade tab's tree is an
+//! `NSOutlineView` whose items stand for positions in the model's tree; the
+//! Install tab has a search field, and an `NSOutlineView` of what the search
+//! found. A run's output is an `NSTextView`, and the chicken box and the
+//! question Quit asks during a run are `NSAlert` sheets.
 
 use crate::request::{Plan, Ran};
+use crate::search::Search;
 use crate::status::Status;
 use crate::window_model::{
-    Button, Confirmation, Node, Phase, QUIT_INFORMATIVE, QUIT_YES, Quit, Tick, Window,
+    Button, Confirmation, Found, Node, Phase, QUIT_INFORMATIVE, QUIT_YES, Quit, Tab, Tick, Window,
 };
 use crate::worker::{Canceller, Input, Stopper};
 use block2::RcBlock;
@@ -27,14 +30,15 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType,
     NSButton, NSColor, NSControl, NSControlSize, NSControlStateValue, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontAttributeName,
-    NSFontWeightRegular, NSForegroundColorAttributeName, NSModalResponse, NSOutlineView,
-    NSOutlineViewDataSource, NSOutlineViewDelegate, NSProgressIndicator, NSProgressIndicatorStyle,
-    NSScrollView, NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
+    NSFontWeightRegular, NSForegroundColorAttributeName, NSLineBreakMode, NSModalResponse,
+    NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSResponder, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSAttributedString, NSAttributedStringKey, NSDictionary, NSInteger, NSObject, NSPoint, NSRange,
-    NSRect, NSSize, NSString, ns_string,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSInteger, NSObject, NSPoint,
+    NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -42,16 +46,30 @@ use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
-/// The window's title.
-pub const TITLE: &str = "Upgrade Homebrew Packages";
-
-/// The tree's columns, in order, by identifier, with their titles and
+/// The Upgrade tab's columns, in order, by identifier, with their titles and
 /// widths. The first holds the tree and the tick boxes.
 pub const COLUMNS: [(&str, &str, f64); 3] = [
     ("package", "Package", 320.0),
     ("installed", "Installed", 150.0),
     ("available", "Available", 150.0),
 ];
+
+/// The Install tab's columns, in order, by identifier, with their titles and
+/// widths. The first holds the groups and the tick boxes.
+pub const FOUND_COLUMNS: [(&str, &str, f64); 3] = [
+    ("package", "Package", 250.0),
+    ("version", "Version", 110.0),
+    ("description", "Description", 300.0),
+];
+
+/// The tabs, in the order of the segments that choose them.
+pub const TABS: [Tab; 2] = [Tab::Upgrade, Tab::Install];
+
+/// What the search field shows while it is empty.
+pub const SEARCH_PLACEHOLDER: &str = "Search formulae and casks";
+
+/// The width of each segment of the control that chooses the tab.
+const SEGMENT_WIDTH: f64 = 100.0;
 
 /// The buttons along the foot, in order.
 const BUTTONS: [Button; 6] = [
@@ -63,32 +81,34 @@ const BUTTONS: [Button; 6] = [
     Button::Done,
 ];
 
-/// How the window shows its alerts.
+/// How the window shows itself and its alerts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sheets {
-    /// As sheets on the window, which comes to the front for them.
+pub enum Display {
+    /// On screen: the window comes to the front when the menu opens it or an
+    /// alert needs it, and its alerts show as sheets on it.
     Show,
-    /// Not at all: each waits in [`Upgrades::sheet`], and a test answers it
-    /// through [`Upgrades::answer_box`] or [`Upgrades::answer_quit`].
+    /// Not at all: the window stays as it is, hidden unless shown, and each
+    /// alert waits in [`Packages::sheet`] for a test to answer it through
+    /// [`Packages::answer_box`] or [`Packages::answer_quit`].
     Hold,
 }
 
 define_class!(
-    // SAFETY: NSObject has no subclassing requirements, and `Item` does not
-    // implement Drop.
+    // SAFETY: NSObject has no subclassing requirements, and `TreeItem` does
+    // not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "BrewManagerUpgradeItem"]
+    #[name = "BrewManagerTreeItem"]
     #[ivars = Vec<Node>]
-    /// An item of the outline view: a position in the model's tree, as the
-    /// nodes from a group down to it. A package that shows in several places
-    /// has an item for each.
-    struct Item;
+    /// An item of the Upgrade tab's outline view: a position in the model's
+    /// tree, as the nodes from a group down to it. A package that shows in
+    /// several places has an item for each.
+    struct TreeItem;
 
-    unsafe impl NSObjectProtocol for Item {}
+    unsafe impl NSObjectProtocol for TreeItem {}
 );
 
-impl Item {
+impl TreeItem {
     fn new(mtm: MainThreadMarker, path: Vec<Node>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(path);
         // SAFETY: NSObject's `init` is its designated initializer, and the
@@ -104,9 +124,38 @@ impl Item {
     }
 }
 
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and `FoundItem` does
+    // not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "BrewManagerFoundItem"]
+    #[ivars = Found]
+    /// An item of the Install tab's outline view: a row of the model's list,
+    /// each of which shows once.
+    struct FoundItem;
+
+    unsafe impl NSObjectProtocol for FoundItem {}
+);
+
+impl FoundItem {
+    fn new(mtm: MainThreadMarker, found: Found) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(found);
+        // SAFETY: NSObject's `init` is its designated initializer, and the
+        // ivars are set.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// The row `item` stands for: none for the top of the list.
+    fn found_of(item: Option<&AnyObject>) -> Option<Found> {
+        item.and_then(|item| item.downcast_ref::<Self>())
+            .map(|item| item.ivars().clone())
+    }
+}
+
 /// What the window's target needs: the window it serves.
 struct TargetIvars {
-    upgrades: Weak<Inner>,
+    packages: Weak<Inner>,
 }
 
 define_class!(
@@ -114,63 +163,92 @@ define_class!(
     // not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "BrewManagerUpgradeTarget"]
+    #[name = "BrewManagerPackagesTarget"]
     #[ivars = TargetIvars]
-    /// The outline view's data source and delegate, and the target of the
+    /// The outline views' data source and delegate, and the target of the
     /// window's controls.
     struct Target;
 
     impl Target {
         // SAFETY: `-(void)tick:(id)sender`, the signature of a control's
-        // action. The tick boxes send it; any other sender is ignored.
+        // action. The Upgrade tab's tick boxes send it; any other sender is
+        // ignored.
         #[unsafe(method(tick:))]
         fn tick(&self, sender: Option<&AnyObject>) {
             let button = sender.and_then(|sender| sender.downcast_ref::<NSButton>());
-            if let (Some(upgrades), Some(button)) = (self.upgrades(), button) {
-                upgrades.tick(button);
+            if let (Some(packages), Some(button)) = (self.packages(), button) {
+                packages.tick(button);
+            }
+        }
+
+        // SAFETY: as for `tick:`. The Install tab's tick boxes send it; any
+        // other sender is ignored.
+        #[unsafe(method(tickFound:))]
+        fn tick_found(&self, sender: Option<&AnyObject>) {
+            let button = sender.and_then(|sender| sender.downcast_ref::<NSButton>());
+            if let (Some(packages), Some(button)) = (self.packages(), button) {
+                packages.tick_found(button);
+            }
+        }
+
+        // SAFETY: as for `tick:`. The segmented control sends it; the
+        // segment chosen is read from the window's own control.
+        #[unsafe(method(chooseTab:))]
+        fn choose_tab(&self, _sender: Option<&AnyObject>) {
+            if let Some(packages) = self.packages() {
+                packages.choose_segment();
+            }
+        }
+
+        // SAFETY: as for `tick:`. The search field sends it; its text is
+        // read from the window's own field.
+        #[unsafe(method(searchHomebrew:))]
+        fn search(&self, _sender: Option<&AnyObject>) {
+            if let Some(packages) = self.packages() {
+                packages.search();
             }
         }
 
         // SAFETY: as for `tick:`.
         #[unsafe(method(selectAllPackages:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            if let Some(upgrades) = self.upgrades() {
-                upgrades.model.borrow_mut().select_all();
-                upgrades.render();
+            if let Some(packages) = self.packages() {
+                packages.model.borrow_mut().select_all();
+                packages.render();
             }
         }
 
         // SAFETY: as for `tick:`.
         #[unsafe(method(selectNoPackages:))]
         fn select_none(&self, _sender: Option<&AnyObject>) {
-            if let Some(upgrades) = self.upgrades() {
-                upgrades.model.borrow_mut().select_none();
-                upgrades.render();
+            if let Some(packages) = self.packages() {
+                packages.model.borrow_mut().select_none();
+                packages.render();
             }
         }
 
         // SAFETY: as for `tick:`.
         #[unsafe(method(askAboutTicked:))]
         fn ask(&self, _sender: Option<&AnyObject>) {
-            if let Some(upgrades) = self.upgrades() {
-                upgrades.ask();
+            if let Some(packages) = self.packages() {
+                packages.ask();
             }
         }
 
         // SAFETY: as for `tick:`.
-        #[unsafe(method(stopUpgrade:))]
+        #[unsafe(method(stopRun:))]
         fn stop(&self, _sender: Option<&AnyObject>) {
-            if let Some(upgrades) = self.upgrades() {
-                upgrades.stop();
+            if let Some(packages) = self.packages() {
+                packages.stop();
             }
         }
 
         // SAFETY: as for `tick:`.
-        #[unsafe(method(doneWithUpgrade:))]
+        #[unsafe(method(doneWithRun:))]
         fn done(&self, _sender: Option<&AnyObject>) {
-            if let Some(upgrades) = self.upgrades() {
-                upgrades.model.borrow_mut().done();
-                upgrades.render();
+            if let Some(packages) = self.packages() {
+                packages.model.borrow_mut().done();
+                packages.render();
             }
         }
     }
@@ -181,15 +259,15 @@ define_class!(
 
     unsafe impl NSOutlineViewDataSource for Target {
         // SAFETY: the data source method's signature. `item` is nil or one
-        // of this window's items, as are all the outline view has.
+        // of the items this window gave `outline`, as are all it has.
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
         fn number_of_children(
             &self,
-            _outline: &NSOutlineView,
+            outline: &NSOutlineView,
             item: Option<&AnyObject>,
         ) -> NSInteger {
-            self.upgrades().map_or(0, |upgrades| {
-                let count = upgrades.children(&Item::path_of(item)).len();
+            self.packages().map_or(0, |packages| {
+                let count = packages.child_count(outline, item);
                 NSInteger::try_from(count).unwrap_or(NSInteger::MAX)
             })
         }
@@ -198,76 +276,86 @@ define_class!(
         #[unsafe(method_id(outlineView:child:ofItem:))]
         fn child(
             &self,
-            _outline: &NSOutlineView,
+            outline: &NSOutlineView,
             index: NSInteger,
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
-            let upgrades = self
-                .upgrades()
+            let packages = self
+                .packages()
                 .expect("the outline view asks only while its window lives");
-            let mut path = Item::path_of(item);
-            let child = usize::try_from(index)
+            usize::try_from(index)
                 .ok()
-                .and_then(|index| upgrades.children(&path).get(index).cloned())
-                .expect("the outline view asks only for children it was told of");
-            path.push(child);
-            Retained::into_super(Retained::into_super(upgrades.item(path)))
+                .and_then(|index| packages.child(outline, index, item))
+                .expect("the outline view asks only for children it was told of")
         }
 
         // SAFETY: as above.
         #[unsafe(method(outlineView:isItemExpandable:))]
-        fn is_item_expandable(&self, _outline: &NSOutlineView, item: &AnyObject) -> bool {
-            self.upgrades().is_some_and(|upgrades| {
-                !upgrades.children(&Item::path_of(Some(item))).is_empty()
-            })
+        fn is_item_expandable(&self, outline: &NSOutlineView, item: &AnyObject) -> bool {
+            self.packages()
+                .is_some_and(|packages| packages.child_count(outline, Some(item)) > 0)
         }
     }
 
     unsafe impl NSOutlineViewDelegate for Target {
-        // SAFETY: the delegate method's signature; `item` is one of this
-        // window's items.
+        // SAFETY: the delegate method's signature; `item` is one of the
+        // items this window gave `outline`.
         #[unsafe(method_id(outlineView:viewForTableColumn:item:))]
         fn view_for(
             &self,
-            _outline: &NSOutlineView,
+            outline: &NSOutlineView,
             column: Option<&NSTableColumn>,
             item: &AnyObject,
         ) -> Option<Retained<NSView>> {
-            self.cell(column, item)
+            self.cell(outline, column, item)
         }
     }
 );
 
 impl Target {
-    fn new(mtm: MainThreadMarker, upgrades: Weak<Inner>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TargetIvars { upgrades });
+    fn new(mtm: MainThreadMarker, packages: Weak<Inner>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TargetIvars { packages });
         // SAFETY: NSObject's `init` is its designated initializer, and the
         // ivars are set.
         unsafe { msg_send![super(this), init] }
     }
 
-    fn upgrades(&self) -> Option<Rc<Inner>> {
-        self.ivars().upgrades.upgrade()
+    fn packages(&self) -> Option<Rc<Inner>> {
+        self.ivars().packages.upgrade()
     }
 
-    /// The view of `item` in `column`.
-    fn cell(&self, column: Option<&NSTableColumn>, item: &AnyObject) -> Option<Retained<NSView>> {
-        let upgrades = self.upgrades()?;
+    /// The view of `item` in `column` of `outline`.
+    fn cell(
+        &self,
+        outline: &NSOutlineView,
+        column: Option<&NSTableColumn>,
+        item: &AnyObject,
+    ) -> Option<Retained<NSView>> {
+        let packages = self.packages()?;
         let column = column?.identifier().to_string();
-        Some(upgrades.cell(&column, &Item::path_of(Some(item)), self))
+        Some(packages.cell(outline, &column, item, self))
     }
 }
 
 /// The window, on the main thread. Clones share it.
 #[derive(Clone)]
-pub struct Upgrades(Rc<Inner>);
+pub struct Packages(Rc<Inner>);
 
 /// The window's AppKit objects.
 struct Views {
     window: Retained<NSWindow>,
+    /// The segmented control that chooses the tab.
+    tabs: Retained<NSSegmentedControl>,
+    /// The Upgrade tab's outline view.
     outline: Retained<NSOutlineView>,
-    /// The scroll view around the tree.
+    /// The scroll view around the Upgrade tab's tree.
     tree: Retained<NSScrollView>,
+    /// The Install tab's search field.
+    search_field: Retained<NSSearchField>,
+    /// The Install tab's outline view.
+    results_outline: Retained<NSOutlineView>,
+    /// The scroll view around the Install tab's list.
+    results: Retained<NSScrollView>,
     /// The scroll view around the output.
     output_area: Retained<NSScrollView>,
     output: Retained<NSTextView>,
@@ -282,19 +370,23 @@ struct Views {
 struct Inner {
     mtm: MainThreadMarker,
     model: RefCell<Window>,
-    /// The outline view's item for each tree position: the same object
-    /// each time it asks, so a row stays open across a new list. Positions
-    /// that leave the tree are dropped here; the outline view retains the
-    /// items it shows.
-    items: RefCell<HashMap<Vec<Node>, Retained<Item>>>,
+    /// The Upgrade tab's outline view's item for each tree position: the
+    /// same object each time it asks, so a row stays open across a new
+    /// list. Positions that leave the tree are dropped here; the outline
+    /// view retains the items it shows.
+    items: RefCell<HashMap<Vec<Node>, Retained<TreeItem>>>,
+    /// The Install tab's outline view's item for each row of its list, the
+    /// same object each time it asks, so a group stays open or closed
+    /// across a new list. Rows that leave the list are dropped here.
+    found_items: RefCell<HashMap<Found, Retained<FoundItem>>>,
     views: Views,
-    /// The outline view's data source and delegate, which it holds weakly.
+    /// The outline views' data source and delegate, which they hold weakly.
     target: Retained<Target>,
     inputs: Sender<Input>,
     canceller: Canceller,
-    /// The stopper of the upgrade that runs, if one does.
+    /// The stopper of the upgrade or install that runs, if one does.
     stopper: RefCell<Option<Stopper>>,
-    sheets: Sheets,
+    display: Display,
     /// The alert showing as a sheet, or held, if one is.
     sheet: RefCell<Option<Retained<NSAlert>>>,
     /// Ends the app.
@@ -303,16 +395,17 @@ struct Inner {
     listed: Cell<Option<SystemTime>>,
 }
 
-impl Upgrades {
-    /// The window, hidden, with no list. Upgrade… sends `inputs` a plan and
-    /// the chicken box's Upgrade the upgrade; Quit cancels the running check
-    /// or plan through `canceller` and calls `quit`, or asks first while an
-    /// upgrade runs.
+impl Packages {
+    /// The window, hidden, on its Upgrade tab with no list. Return in the
+    /// search field sends `inputs` the search, Upgrade… and Install… the
+    /// plan, and the chicken box's yes the run; Quit cancels the running
+    /// check, search or plan through `canceller` and calls `quit`, or asks
+    /// first while an upgrade or install runs.
     pub fn new(
         mtm: MainThreadMarker,
         inputs: Sender<Input>,
         canceller: Canceller,
-        sheets: Sheets,
+        display: Display,
         quit: impl Fn() + 'static,
     ) -> Self {
         let inner = Rc::new_cyclic(|weak| {
@@ -321,33 +414,38 @@ impl Upgrades {
                 mtm,
                 model: RefCell::new(Window::default()),
                 items: RefCell::new(HashMap::new()),
+                found_items: RefCell::new(HashMap::new()),
                 views: Views::new(mtm, &target),
                 target,
                 inputs,
                 canceller,
                 stopper: RefCell::new(None),
-                sheets,
+                display,
                 sheet: RefCell::new(None),
                 quit: Box::new(quit),
                 listed: Cell::new(None),
             }
         });
-        let outline = &inner.views.outline;
-        let target = ProtocolObject::from_ref(&*inner.target);
-        // SAFETY: the target implements both protocols; the outline view
-        // holds it weakly, and `Inner` keeps it for as long as the window.
-        unsafe {
-            outline.setDataSource(Some(target));
-            outline.setDelegate(Some(ProtocolObject::from_ref(&*inner.target)));
+        for outline in [&inner.views.outline, &inner.views.results_outline] {
+            // SAFETY: the target implements both protocols; the outline
+            // views hold it weakly, and `Inner` keeps it for as long as the
+            // window.
+            unsafe {
+                outline.setDataSource(Some(ProtocolObject::from_ref(&*inner.target)));
+                outline.setDelegate(Some(ProtocolObject::from_ref(&*inner.target)));
+            }
         }
         inner.render();
         Self(inner)
     }
 
-    /// Brings the app and the window to the front.
-    pub fn show(&self) {
-        crate::app::activate(self.0.mtm);
-        self.0.views.window.makeKeyAndOrderFront(None);
+    /// Upgrade… or Install… in the status menu: the window comes to the
+    /// front and shows `tab` if it can switch, which it can while browsing.
+    /// The tab's list, or the Install tab's search field, then takes the
+    /// keys.
+    pub fn open(&self, tab: Tab) {
+        self.show();
+        self.0.choose(tab);
     }
 
     /// A new status: the list of a new good check replaces the tree.
@@ -371,6 +469,16 @@ impl Upgrades {
         inner.render();
     }
 
+    /// The worker's answer to a search: if it is for the text last searched
+    /// for, the Install tab lists what it found, or says why it failed.
+    pub fn searched(&self, search: &Search) {
+        let inner = &self.0;
+        let roots_before = inner.model.borrow().found_roots();
+        inner.model.borrow_mut().searched(search);
+        inner.reload_found(&roots_before);
+        inner.render();
+    }
+
     /// The worker's plan: the chicken box comes down if it is the plan the
     /// window asked for and it succeeded.
     pub fn planned(&self, plan: &Plan) {
@@ -381,21 +489,21 @@ impl Upgrades {
         let confirmation = inner.model.borrow().confirmation();
         if asked && let Some(confirmation) = confirmation {
             let alert = chicken_box(&confirmation, inner.mtm);
-            let upgrades = Rc::downgrade(inner);
+            let packages = Rc::downgrade(inner);
             self.present(alert, move |response| {
-                if let Some(inner) = upgrades.upgrade() {
+                if let Some(inner) = packages.upgrade() {
                     Self(inner).answer_box(response == NSAlertFirstButtonReturn);
                 }
             });
         }
     }
 
-    /// The chicken box's answer: Upgrade sends the worker the upgrade, with
-    /// a stopper of its own; Cancel goes back to the tree.
-    pub fn answer_box(&self, upgrade: bool) {
+    /// The chicken box's answer: Upgrade or Install sends the worker the
+    /// run, with a stopper of its own; Cancel goes back to the tab's list.
+    pub fn answer_box(&self, yes: bool) {
         let inner = &self.0;
         inner.sheet.replace(None);
-        if upgrade {
+        if yes {
             let request = inner.model.borrow_mut().confirm();
             if let Some(request) = request {
                 let stopper = Stopper::default();
@@ -417,10 +525,16 @@ impl Upgrades {
         inner.append_output(line, dropped);
     }
 
-    /// The run ended. If Stop and Quit was chosen, the app quits.
+    /// The run ended. After an install the worker is sent the Install tab's
+    /// text again, so its list shows what is now installed. If Stop and
+    /// Quit was chosen, the app quits.
     pub fn ran(&self, ran: &Ran) {
         let inner = &self.0;
-        inner.model.borrow_mut().ran(ran);
+        let again = inner.model.borrow_mut().ran(ran);
+        if let Some(query) = again {
+            // Fails only once the worker has ended, as the app does.
+            let _ = inner.inputs.send(Input::Search(query));
+        }
         inner.stopper.replace(None);
         inner.render();
         let quitting = inner.model.borrow().quitting();
@@ -446,16 +560,16 @@ impl Upgrades {
             return;
         }
         let alert = quit_box(&question, inner.mtm);
-        let upgrades = Rc::downgrade(inner);
+        let packages = Rc::downgrade(inner);
         self.present(alert, move |response| {
-            if let Some(inner) = upgrades.upgrade() {
+            if let Some(inner) = packages.upgrade() {
                 Self(inner).answer_quit(response == NSAlertFirstButtonReturn);
             }
         });
     }
 
-    /// The answer to Quit's question: Stop and Quit stops the upgrade and
-    /// quits once it has ended, cancelling any check it waits behind.
+    /// The answer to Quit's question: Stop and Quit stops the run and quits
+    /// once it has ended, cancelling any check it waits behind.
     pub fn answer_quit(&self, stop_and_quit: bool) {
         let inner = &self.0;
         inner.sheet.replace(None);
@@ -478,7 +592,8 @@ impl Upgrades {
         }
     }
 
-    /// Expands the row `row`, as its disclosure triangle does.
+    /// Expands the row `row` of the Upgrade tab's tree, as its disclosure
+    /// triangle does.
     pub fn expand(&self, row: NSInteger) {
         let outline = &self.0.views.outline;
         if let Some(item) = outline.itemAtRow(row) {
@@ -487,7 +602,8 @@ impl Upgrades {
         }
     }
 
-    /// Collapses the row `row`, as its disclosure triangle does.
+    /// Collapses the row `row` of the Upgrade tab's tree, as its disclosure
+    /// triangle does.
     pub fn collapse(&self, row: NSInteger) {
         let outline = &self.0.views.outline;
         if let Some(item) = outline.itemAtRow(row) {
@@ -496,7 +612,17 @@ impl Upgrades {
         }
     }
 
-    /// Whether the row `row` can expand.
+    /// Collapses the row `row` of the Install tab's list, as its disclosure
+    /// triangle does.
+    pub fn collapse_found(&self, row: NSInteger) {
+        let outline = &self.0.views.results_outline;
+        if let Some(item) = outline.itemAtRow(row) {
+            // SAFETY: the item is one of this window's.
+            unsafe { outline.collapseItem(Some(&item)) };
+        }
+    }
+
+    /// Whether the row `row` of the Upgrade tab's tree can expand.
     pub fn is_expandable(&self, row: NSInteger) -> bool {
         let outline = &self.0.views.outline;
         // SAFETY: the item is one of this window's.
@@ -505,7 +631,7 @@ impl Upgrades {
             .is_some_and(|item| unsafe { outline.isExpandable(Some(&item)) })
     }
 
-    /// Whether the row `row` is expanded.
+    /// Whether the row `row` of the Upgrade tab's tree is expanded.
     pub fn is_expanded(&self, row: NSInteger) -> bool {
         let outline = &self.0.views.outline;
         // SAFETY: the item is one of this window's.
@@ -519,17 +645,43 @@ impl Upgrades {
         self.0.model.borrow().phase().clone()
     }
 
+    /// The tab showing.
+    pub fn tab(&self) -> Tab {
+        self.0.model.borrow().tab()
+    }
+
     pub fn window(&self) -> &NSWindow {
         &self.0.views.window
     }
 
+    /// The segmented control that chooses the tab.
+    pub fn tabs(&self) -> &NSSegmentedControl {
+        &self.0.views.tabs
+    }
+
+    /// The Upgrade tab's outline view.
     pub fn outline(&self) -> &NSOutlineView {
         &self.0.views.outline
     }
 
-    /// The scroll view around the tree.
+    /// The scroll view around the Upgrade tab's tree.
     pub fn tree(&self) -> &NSScrollView {
         &self.0.views.tree
+    }
+
+    /// The Install tab's search field.
+    pub fn search_field(&self) -> &NSSearchField {
+        &self.0.views.search_field
+    }
+
+    /// The Install tab's outline view.
+    pub fn results_outline(&self) -> &NSOutlineView {
+        &self.0.views.results_outline
+    }
+
+    /// The scroll view around the Install tab's list.
+    pub fn results(&self) -> &NSScrollView {
+        &self.0.views.results
     }
 
     /// The scroll view around the output.
@@ -566,11 +718,22 @@ impl Upgrades {
         self.0.sheet.borrow().clone()
     }
 
+    /// Brings the app and the window to the front, unless the window holds
+    /// back.
+    fn show(&self) {
+        let inner = &self.0;
+        if inner.display == Display::Hold {
+            return;
+        }
+        crate::app::activate(inner.mtm);
+        inner.views.window.makeKeyAndOrderFront(None);
+    }
+
     /// Shows `alert` as a sheet, handing `answer` the button chosen, unless
-    /// the window holds its sheets: then it waits in [`Self::sheet`].
+    /// the window holds back: then it waits in [`Self::sheet`].
     fn present(&self, alert: Retained<NSAlert>, answer: impl Fn(NSModalResponse) + 'static) {
         let inner = &self.0;
-        if inner.sheets == Sheets::Show {
+        if inner.display == Display::Show {
             self.show();
             let handler = RcBlock::new(answer);
             alert.beginSheetModalForWindow_completionHandler(&inner.views.window, Some(&handler));
@@ -580,6 +743,45 @@ impl Upgrades {
 }
 
 impl Inner {
+    /// Whether `outline` is the Install tab's, not the Upgrade tab's.
+    fn lists_found(&self, outline: &NSOutlineView) -> bool {
+        std::ptr::eq(outline, &*self.views.results_outline)
+    }
+
+    /// How many rows `outline` has under `item`.
+    fn child_count(&self, outline: &NSOutlineView, item: Option<&AnyObject>) -> usize {
+        if self.lists_found(outline) {
+            self.found_children(FoundItem::found_of(item).as_ref())
+                .len()
+        } else {
+            self.children(&TreeItem::path_of(item)).len()
+        }
+    }
+
+    /// The item of the row `index` under `item` in `outline`, if it has
+    /// one.
+    fn child(
+        &self,
+        outline: &NSOutlineView,
+        index: usize,
+        item: Option<&AnyObject>,
+    ) -> Option<Retained<AnyObject>> {
+        if self.lists_found(outline) {
+            let child = self
+                .found_children(FoundItem::found_of(item).as_ref())
+                .get(index)?
+                .clone();
+            Some(Retained::into_super(Retained::into_super(
+                self.found_item(child),
+            )))
+        } else {
+            let mut path = TreeItem::path_of(item);
+            let child = self.children(&path).get(index)?.clone();
+            path.push(child);
+            Some(Retained::into_super(Retained::into_super(self.item(path))))
+        }
+    }
+
     /// The model's nodes under the position `path`.
     fn children(&self, path: &[Node]) -> Vec<Node> {
         let model = self.model.borrow();
@@ -589,17 +791,54 @@ impl Inner {
         }
     }
 
+    /// The model's rows of the Install tab's list under `found`: the groups
+    /// for none.
+    fn found_children(&self, found: Option<&Found>) -> Vec<Found> {
+        let model = self.model.borrow();
+        match found {
+            None => model.found_roots(),
+            Some(found) => model.found_children(found),
+        }
+    }
+
     /// The item for the position `path`, the same object each time.
-    fn item(&self, path: Vec<Node>) -> Retained<Item> {
+    fn item(&self, path: Vec<Node>) -> Retained<TreeItem> {
         self.items
             .borrow_mut()
             .entry(path)
-            .or_insert_with_key(|path| Item::new(self.mtm, path.clone()))
+            .or_insert_with_key(|path| TreeItem::new(self.mtm, path.clone()))
             .clone()
     }
 
-    /// The view of the position `path` in the column `column`.
-    fn cell(&self, column: &str, path: &[Node], target: &Target) -> Retained<NSView> {
+    /// The item for the row `found`, the same object each time.
+    fn found_item(&self, found: Found) -> Retained<FoundItem> {
+        self.found_items
+            .borrow_mut()
+            .entry(found)
+            .or_insert_with_key(|found| FoundItem::new(self.mtm, found.clone()))
+            .clone()
+    }
+
+    /// The view of `item` in the column `column` of `outline`.
+    fn cell(
+        &self,
+        outline: &NSOutlineView,
+        column: &str,
+        item: &AnyObject,
+        target: &Target,
+    ) -> Retained<NSView> {
+        if !self.lists_found(outline) {
+            return self.tree_cell(column, &TreeItem::path_of(Some(item)), target);
+        }
+        match FoundItem::found_of(Some(item)) {
+            Some(found) => self.found_cell(column, &found, target),
+            None => label("", self.mtm),
+        }
+    }
+
+    /// The view of the position `path` in the column `column` of the
+    /// Upgrade tab's tree.
+    fn tree_cell(&self, column: &str, path: &[Node], target: &Target) -> Retained<NSView> {
         let model = self.model.borrow();
         let Some(node) = path.last() else {
             return label("", self.mtm);
@@ -609,17 +848,59 @@ impl Inner {
             "installed" => label(&row.installed, self.mtm),
             "available" => label(&row.available, self.mtm),
             _ => match row.tick {
-                Tick::Box(on) => checkbox(&row.title, on, model.controls().ticks, target, self.mtm),
+                Tick::Box(on) => checkbox(
+                    &row.title,
+                    on,
+                    model.controls().ticks,
+                    target,
+                    sel!(tick:),
+                    self.mtm,
+                ),
                 Tick::None | Tick::Pinned => {
-                    let view = label(&row.title, self.mtm);
-                    if let (Node::Group(_), Some(field)) =
-                        (node, view.downcast_ref::<NSTextField>())
-                    {
+                    let field = label_field(&row.title, self.mtm);
+                    if let Node::Group(_) = node {
                         field.setFont(Some(
                             &NSFont::boldSystemFontOfSize(NSFont::systemFontSize()),
                         ));
                     }
-                    view
+                    into_view(field)
+                }
+            },
+        }
+    }
+
+    /// The view of the row `found` in the column `column` of the Install
+    /// tab's list: a group's title in bold, the row that says how many more
+    /// were found in grey, and a long description cut short with "…".
+    fn found_cell(&self, column: &str, found: &Found, target: &Target) -> Retained<NSView> {
+        let model = self.model.borrow();
+        let row = model.found_row(found);
+        match column {
+            "version" => label(&row.version, self.mtm),
+            "description" => {
+                let field = label_field(&row.description, self.mtm);
+                field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                into_view(field)
+            }
+            _ => match row.tick {
+                Tick::Box(on) => checkbox(
+                    &row.title,
+                    on,
+                    model.controls().ticks,
+                    target,
+                    sel!(tickFound:),
+                    self.mtm,
+                ),
+                Tick::None | Tick::Pinned => {
+                    let field = label_field(&row.title, self.mtm);
+                    match found {
+                        Found::Group(_) => field.setFont(Some(&NSFont::boldSystemFontOfSize(
+                            NSFont::systemFontSize(),
+                        ))),
+                        Found::More(_) => field.setTextColor(Some(&NSColor::secondaryLabelColor())),
+                        Found::Package(_) => {}
+                    }
+                    into_view(field)
                 }
             },
         }
@@ -644,19 +925,101 @@ impl Inner {
             .retain(|path, _| in_tree(&model, path));
     }
 
-    /// A tick box was clicked.
+    /// Shows the model's list again in the Install tab's outline view, a
+    /// group that `before` did not have open, and drops the items of rows
+    /// no longer in it.
+    fn reload_found(&self, before: &[Found]) {
+        let outline = &self.views.results_outline;
+        outline.reloadData();
+        let roots = self.model.borrow().found_roots();
+        for root in roots.into_iter().filter(|root| !before.contains(root)) {
+            let item = self.found_item(root);
+            let item: &AnyObject = &item;
+            // SAFETY: the item is one of this window's.
+            unsafe { outline.expandItem(Some(item)) };
+        }
+        let model = self.model.borrow();
+        self.found_items
+            .borrow_mut()
+            .retain(|found, _| in_found(&model, found));
+    }
+
+    /// A tick box of the Upgrade tab's tree was clicked.
     fn tick(&self, sender: &NSButton) {
         let outline = &self.views.outline;
         let row = outline.rowForView(sender);
         let Some(item) = (row >= 0).then(|| outline.itemAtRow(row)).flatten() else {
             return;
         };
-        let path = Item::path_of(Some(&item));
+        let path = TreeItem::path_of(Some(&item));
         let Some(Node::Package(key, _)) = path.last() else {
             return;
         };
         let ticked = sender.state() == NSControlStateValueOn;
         self.model.borrow_mut().set_ticked(key, ticked);
+        self.render();
+    }
+
+    /// A tick box of the Install tab's list was clicked.
+    fn tick_found(&self, sender: &NSButton) {
+        let outline = &self.views.results_outline;
+        let row = outline.rowForView(sender);
+        let Some(item) = (row >= 0).then(|| outline.itemAtRow(row)).flatten() else {
+            return;
+        };
+        let Some(Found::Package(key)) = FoundItem::found_of(Some(&item)) else {
+            return;
+        };
+        let ticked = sender.state() == NSControlStateValueOn;
+        self.model.borrow_mut().set_ticked(&key, ticked);
+        self.render();
+    }
+
+    /// A segment of the tabs' control was chosen.
+    fn choose_segment(&self) {
+        let segment = self.views.tabs.selectedSegment();
+        match usize::try_from(segment)
+            .ok()
+            .and_then(|index| TABS.get(index))
+        {
+            Some(tab) => self.choose(*tab),
+            None => self.render(),
+        }
+    }
+
+    /// The window shows `tab` if it can switch, as the model says. While
+    /// browsing `tab`, its list, or the Install tab's search field, takes
+    /// the keys.
+    fn choose(&self, tab: Tab) {
+        self.model.borrow_mut().open(tab);
+        self.render();
+        let (shown, browsing) = {
+            let model = self.model.borrow();
+            let browsing = matches!(model.phase(), Phase::Browsing { .. });
+            (model.tab(), browsing)
+        };
+        if shown != tab || !browsing {
+            return;
+        }
+        let views = &self.views;
+        let keys: &NSResponder = match tab {
+            Tab::Upgrade => &views.outline,
+            Tab::Install => &views.search_field,
+        };
+        views.window.makeFirstResponder(Some(keys));
+    }
+
+    /// Return in the search field: the worker is sent its text, trimmed,
+    /// unless the model holds it back; a blank text empties the list.
+    fn search(&self) {
+        let text = self.views.search_field.stringValue().to_string();
+        let roots_before = self.model.borrow().found_roots();
+        let query = self.model.borrow_mut().search(&text);
+        if let Some(query) = query {
+            // Fails only once the worker has ended, as the app does.
+            let _ = self.inputs.send(Input::Search(query));
+        }
+        self.reload_found(&roots_before);
         self.render();
     }
 
@@ -670,7 +1033,7 @@ impl Inner {
         self.render();
     }
 
-    /// Stop was chosen: the upgrade's stopper is told, once.
+    /// Stop was chosen: the run's stopper is told, once.
     fn stop(&self) {
         let stop = self.model.borrow_mut().stop();
         if stop && let Some(stopper) = self.stopper.borrow().as_ref() {
@@ -703,11 +1066,18 @@ impl Inner {
         output.scrollRangeToVisible(NSRange::new(storage.length(), 0));
     }
 
-    /// Shows the model's controls, and its ticks in the rows the outline
-    /// view has made.
+    /// Shows the model's tab and controls: the title, the tab's list or the
+    /// run's output, and the ticks in the rows the outline views have made.
+    /// While the tabs take no clicks, the search field takes no text.
     fn render(&self) {
-        let controls = self.model.borrow().controls();
+        let (controls, tab) = {
+            let model = self.model.borrow();
+            (model.controls(), model.tab())
+        };
         let views = &self.views;
+        views.window.setTitle(&NSString::from_str(tab.title()));
+        views.tabs.setSelectedSegment(segment(tab));
+        views.tabs.setEnabled(controls.tabs);
         views
             .status
             .setStringValue(&NSString::from_str(&controls.status));
@@ -720,14 +1090,29 @@ impl Inner {
                 views.spinner.stopAnimation(None);
             }
         }
-        views.tree.setHidden(!controls.list);
+        let upgrade_list = controls.list && tab == Tab::Upgrade;
+        let install_list = controls.list && tab == Tab::Install;
+        views.tree.setHidden(!upgrade_list);
+        views.search_field.setHidden(!install_list);
+        views.results.setHidden(!install_list);
         views.output_area.setHidden(controls.list);
+        if !controls.tabs {
+            end_editing(&views.search_field);
+        }
+        views.search_field.setEnabled(controls.tabs);
         for (button, view) in &views.buttons {
             let shown = controls.buttons.iter().find(|(shown, _)| shown == button);
             view.setHidden(shown.is_none());
             view.setEnabled(shown.is_some_and(|(_, enabled)| *enabled));
         }
-        let outline = &views.outline;
+        self.render_ticks(&views.outline, controls.ticks);
+        self.render_ticks(&views.results_outline, controls.ticks);
+    }
+
+    /// Shows the model's ticks in the tick boxes `outline` has made, which
+    /// take clicks when `enabled`.
+    fn render_ticks(&self, outline: &NSOutlineView, enabled: bool) {
+        let found = self.lists_found(outline);
         for row in 0..outline.numberOfRows() {
             let view = outline.viewAtColumn_row_makeIfNecessary(0, row, false);
             let Some(button) = view.as_deref().and_then(|v| v.downcast_ref::<NSButton>()) else {
@@ -736,13 +1121,19 @@ impl Inner {
             let Some(item) = outline.itemAtRow(row) else {
                 continue;
             };
-            let path = Item::path_of(Some(&item));
-            if let Some(node) = path.last()
-                && let Tick::Box(on) = self.model.borrow().row(node).tick
-            {
+            let tick = {
+                let model = self.model.borrow();
+                if found {
+                    FoundItem::found_of(Some(&item)).map(|found| model.found_row(&found).tick)
+                } else {
+                    let path = TreeItem::path_of(Some(&item));
+                    path.last().map(|node| model.row(node).tick)
+                }
+            };
+            if let Some(Tick::Box(on)) = tick {
                 button.setState(state(on));
             }
-            button.setEnabled(controls.ticks);
+            button.setEnabled(enabled);
         }
     }
 }
@@ -753,41 +1144,57 @@ impl Views {
         let height = 480.0;
         let margin = 12.0;
         let foot = 44.0;
+        let gap = 8.0;
         let content = NSView::initWithFrame(
             NSView::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height)),
         );
-        let main = NSRect::new(
-            NSPoint::new(margin, margin + foot + 8.0),
-            NSSize::new(width - 2.0 * margin, height - 2.0 * margin - foot - 8.0),
-        );
         let fill = NSAutoresizingMaskOptions::ViewWidthSizable
             | NSAutoresizingMaskOptions::ViewHeightSizable;
 
-        let outline = NSOutlineView::new(mtm);
-        for (identifier, title, width) in COLUMNS {
-            let column = NSTableColumn::initWithIdentifier(
-                NSTableColumn::alloc(mtm),
-                &NSString::from_str(identifier),
-            );
-            column.setTitle(&NSString::from_str(title));
-            column.setWidth(width);
-            outline.addTableColumn(&column);
-            if identifier == COLUMNS[0].0 {
-                // SAFETY: the column is one of the outline view's.
-                unsafe { outline.setOutlineTableColumn(Some(&column)) };
-            }
-        }
-        outline.setUsesAlternatingRowBackgroundColors(true);
-        // SAFETY: an item holds only its position, never the outline view,
-        // so retaining items makes no cycle.
-        unsafe { outline.setStronglyReferencesItems(true) };
-        let tree = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), main);
-        tree.setDocumentView(Some(&outline));
-        tree.setHasVerticalScroller(true);
-        tree.setBorderType(NSBorderType::BezelBorder);
-        tree.setAutoresizingMask(fill);
+        // The tabs' control, centred along the top.
+        let tabs = tab_control(target, mtm);
+        let size = tabs.frame().size;
+        tabs.setFrameOrigin(NSPoint::new(
+            ((width - size.width) / 2.0).round(),
+            height - margin - size.height,
+        ));
+        tabs.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin
+                | NSAutoresizingMaskOptions::ViewMaxXMargin
+                | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        content.addSubview(&tabs);
+
+        // Under it, the tab's list or the run's output.
+        let top = height - margin - size.height - gap;
+        let bottom = margin + foot + gap;
+        let main = NSRect::new(
+            NSPoint::new(margin, bottom),
+            NSSize::new(width - 2.0 * margin, top - bottom),
+        );
+
+        let (outline, tree) = outline_in(&COLUMNS, main, mtm);
         content.addSubview(&tree);
+
+        // The Install tab: the search field along the top, the list under
+        // it.
+        let search_field = search_field(target, mtm);
+        let field_height = search_field.frame().size.height;
+        search_field.setFrame(NSRect::new(
+            NSPoint::new(margin, top - field_height),
+            NSSize::new(width - 2.0 * margin, field_height),
+        ));
+        search_field.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        content.addSubview(&search_field);
+        let below_field = NSRect::new(
+            NSPoint::new(margin, bottom),
+            NSSize::new(width - 2.0 * margin, top - field_height - gap - bottom),
+        );
+        let (results_outline, results) = outline_in(&FOUND_COLUMNS, below_field, mtm);
+        content.addSubview(&results);
 
         let output_area = NSTextView::scrollableTextView(mtm);
         output_area.setFrame(main);
@@ -845,7 +1252,6 @@ impl Views {
         // SAFETY: closing only hides the window: `Retained` owns it, and the
         // app keeps it for as long as it runs.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str(TITLE));
         window.setContentView(Some(&content));
         window.setContentMinSize(NSSize::new(560.0, 320.0));
         window.center();
@@ -858,8 +1264,12 @@ impl Views {
         let attributes = NSDictionary::from_slices(&[font_key, colour_key], &values);
         Self {
             window,
+            tabs,
             outline,
             tree,
+            search_field,
+            results_outline,
+            results,
             output_area,
             output,
             status,
@@ -880,6 +1290,25 @@ fn in_tree(model: &Window, path: &[Node]) -> bool {
         children = model.children(node);
     }
     true
+}
+
+/// Whether `found` is a row of `model`'s list.
+fn in_found(model: &Window, found: &Found) -> bool {
+    let kind = match found {
+        Found::Group(_) => return model.found_roots().contains(found),
+        Found::Package(key) => key.kind,
+        Found::More(kind) => *kind,
+    };
+    model.found_children(&Found::Group(kind)).contains(found)
+}
+
+/// The segment that chooses `tab`.
+fn segment(tab: Tab) -> NSInteger {
+    let index = TABS
+        .iter()
+        .position(|shown| *shown == tab)
+        .expect("every tab has a segment");
+    NSInteger::try_from(index).expect("a segment number")
 }
 
 /// The chicken box for `confirmation`: its message, its informative text,
@@ -923,11 +1352,109 @@ pub fn click(control: &NSControl) {
     unsafe { control.performClick(None) };
 }
 
+/// Sends `control`'s action to its target, as choosing a segment or Return
+/// in a search field does once the control holds its new value. Tests
+/// choose a tab and search through this, as they use no `unsafe`.
+pub fn send_action(control: &NSControl) {
+    // SAFETY: the action and the target are the control's own, as a click
+    // sends them: the target implements the action with a control action's
+    // signature, and the sender is the control.
+    unsafe { control.sendAction_to(control.action(), control.target().as_deref()) };
+}
+
+/// Ends the editing of `field`, if it is being edited, keeping the text
+/// typed, so a field that takes no text does not keep the keys either.
+fn end_editing(field: &NSTextField) {
+    if field.currentEditor().is_some() {
+        field.validateEditing();
+        field.abortEditing();
+    }
+}
+
 /// The text view of a scroll view `NSTextView::scrollableTextView` made.
 fn text_view_in(area: &NSScrollView) -> Retained<NSTextView> {
     area.documentView()
         .and_then(|view| view.downcast::<NSTextView>().ok())
         .expect("a scrollable text view holds a text view")
+}
+
+/// An outline view with `columns`, the first holding the disclosure
+/// triangles, in a scroll view with the frame `frame` that grows with the
+/// window.
+fn outline_in(
+    columns: &[(&str, &str, f64)],
+    frame: NSRect,
+    mtm: MainThreadMarker,
+) -> (Retained<NSOutlineView>, Retained<NSScrollView>) {
+    let outline = NSOutlineView::new(mtm);
+    for (index, (identifier, title, width)) in columns.iter().enumerate() {
+        let column = NSTableColumn::initWithIdentifier(
+            NSTableColumn::alloc(mtm),
+            &NSString::from_str(identifier),
+        );
+        column.setTitle(&NSString::from_str(title));
+        column.setWidth(*width);
+        outline.addTableColumn(&column);
+        if index == 0 {
+            // SAFETY: the column is one of the outline view's.
+            unsafe { outline.setOutlineTableColumn(Some(&column)) };
+        }
+    }
+    outline.setUsesAlternatingRowBackgroundColors(true);
+    // SAFETY: an item holds only its position or its row, never the outline
+    // view, so retaining items makes no cycle.
+    unsafe { outline.setStronglyReferencesItems(true) };
+    let area = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    area.setDocumentView(Some(&outline));
+    area.setHasVerticalScroller(true);
+    area.setBorderType(NSBorderType::BezelBorder);
+    area.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    (outline, area)
+}
+
+/// The segmented control that chooses the tab: a segment for each of
+/// [`TABS`], each as wide, that sends `chooseTab:` to `target`.
+fn tab_control(target: &Target, mtm: MainThreadMarker) -> Retained<NSSegmentedControl> {
+    let labels: Vec<_> = TABS
+        .iter()
+        .map(|tab| NSString::from_str(tab.label()))
+        .collect();
+    let labels = NSArray::from_retained_slice(&labels);
+    // SAFETY: `Target` implements `chooseTab:` with a control action's
+    // signature, and the window keeps the target.
+    let control = unsafe {
+        NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+            &labels,
+            NSSegmentSwitchTracking::SelectOne,
+            Some(target.as_ref()),
+            Some(sel!(chooseTab:)),
+            mtm,
+        )
+    };
+    for segment in 0..control.segmentCount() {
+        control.setWidth_forSegment(SEGMENT_WIDTH, segment);
+    }
+    control.sizeToFit();
+    control
+}
+
+/// The Install tab's search field, as tall as its text needs. It sends
+/// `searchHomebrew:` to `target` on Return, and when its cancel button
+/// empties it, not as each key is typed.
+fn search_field(target: &Target, mtm: MainThreadMarker) -> Retained<NSSearchField> {
+    let field = NSSearchField::new(mtm);
+    field.setSendsWholeSearchString(true);
+    field.setPlaceholderString(Some(&NSString::from_str(SEARCH_PLACEHOLDER)));
+    // SAFETY: `Target` implements `searchHomebrew:` with a control action's
+    // signature, and the window keeps the target.
+    unsafe {
+        field.setTarget(Some(target.as_ref()));
+        field.setAction(Some(sel!(searchHomebrew:)));
+    }
+    field.sizeToFit();
+    field
 }
 
 fn monospaced() -> Retained<NSFont> {
@@ -944,25 +1471,35 @@ fn state(on: bool) -> NSControlStateValue {
     }
 }
 
-fn label(text: &str, mtm: MainThreadMarker) -> Retained<NSView> {
-    let field = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+fn label_field(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    NSTextField::labelWithString(&NSString::from_str(text), mtm)
+}
+
+fn into_view(field: Retained<NSTextField>) -> Retained<NSView> {
     Retained::into_super(Retained::into_super(field))
 }
 
+fn label(text: &str, mtm: MainThreadMarker) -> Retained<NSView> {
+    into_view(label_field(text, mtm))
+}
+
+/// A tick box titled `title` that sends `action` to `target`.
 fn checkbox(
     title: &str,
     on: bool,
     enabled: bool,
     target: &Target,
+    action: Sel,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
-    // SAFETY: `Target` implements `tick:` with a control action's
-    // signature, and the window keeps the target while its rows exist.
+    // SAFETY: `Target` implements `tick:` and `tickFound:`, the actions the
+    // window gives its tick boxes, with a control action's signature, and
+    // the window keeps the target while its rows exist.
     let button = unsafe {
         NSButton::checkboxWithTitle_target_action(
             &NSString::from_str(title),
             Some(target.as_ref()),
-            Some(sel!(tick:)),
+            Some(action),
             mtm,
         )
     };
@@ -977,8 +1514,8 @@ fn action(button: Button) -> Sel {
         Button::SelectAll => sel!(selectAllPackages:),
         Button::SelectNone => sel!(selectNoPackages:),
         Button::Upgrade | Button::Install => sel!(askAboutTicked:),
-        Button::Stop => sel!(stopUpgrade:),
-        Button::Done => sel!(doneWithUpgrade:),
+        Button::Stop => sel!(stopRun:),
+        Button::Done => sel!(doneWithRun:),
     }
 }
 

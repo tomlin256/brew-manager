@@ -9,12 +9,13 @@
 
 //! AppKit objects for the menu model: `NSMenu` items from its entries, for
 //! the status item's menu and the app's main menu; SF Symbol images; the
-//! target that Upgrade…, Check Now, Open Log and Quit send their actions to;
-//! and the opening of a file in another app, with the alert for when Open
-//! Log cannot.
+//! target that Upgrade…, Install…, Check Now, Open Log and Quit send their
+//! actions to; and the opening of a file in another app, with the alert for
+//! when Open Log cannot.
 
-use crate::app::window::Upgrades;
+use crate::app::window::Packages;
 use crate::menu_model::{Action, Entry};
+use crate::window_model::Tab;
 use crate::worker::Input;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
@@ -28,11 +29,12 @@ use std::time::SystemTime;
 /// What the alert says when Open Log cannot open the log.
 pub const LOG_ALERT: &str = "Brew Manager cannot open its log";
 
-/// What the menu's target needs: where Check Now goes, the upgrade window,
-/// which Upgrade… shows and which Quit goes through, and what Open Log does.
+/// What the menu's target needs: where Check Now goes, the packages window,
+/// which Upgrade… and Install… open on their tabs and which Quit goes
+/// through, and what Open Log does.
 pub struct TargetIvars {
     inputs: Sender<Input>,
-    upgrades: Upgrades,
+    packages: Packages,
     open_log: Box<dyn Fn()>,
 }
 
@@ -60,7 +62,14 @@ define_class!(
         // item's action.
         #[unsafe(method(upgrade:))]
         fn upgrade(&self, _sender: Option<&AnyObject>) {
-            self.ivars().upgrades.show();
+            self.ivars().packages.open(Tab::Upgrade);
+        }
+
+        // SAFETY: `-(void)install:(id)sender`, the signature of a menu
+        // item's action.
+        #[unsafe(method(install:))]
+        fn install(&self, _sender: Option<&AnyObject>) {
+            self.ivars().packages.open(Tab::Install);
         }
 
         // SAFETY: `-(void)openLog:(id)sender`, the signature of a menu
@@ -74,7 +83,7 @@ define_class!(
         // action.
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
-            self.ivars().upgrades.quit();
+            self.ivars().packages.quit();
         }
     }
 
@@ -82,18 +91,19 @@ define_class!(
 );
 
 impl Target {
-    /// A target that sends Check Now to `inputs`, shows `upgrades` on
-    /// Upgrade…, runs `open_log` on Open Log, and quits through `upgrades`,
-    /// which asks first while an upgrade runs.
+    /// A target that sends Check Now to `inputs`, opens `packages` on its
+    /// Upgrade tab on Upgrade… and on its Install tab on Install…, runs
+    /// `open_log` on Open Log, and quits through `packages`, which asks
+    /// first while an upgrade or install runs.
     pub fn new(
         mtm: MainThreadMarker,
         inputs: Sender<Input>,
-        upgrades: Upgrades,
+        packages: Packages,
         open_log: impl Fn() + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TargetIvars {
             inputs,
-            upgrades,
+            packages,
             open_log: Box::new(open_log),
         });
         // SAFETY: NSObject's `init` is its designated initializer, and the
@@ -108,6 +118,7 @@ impl Target {
 pub fn selector(action: Action) -> Sel {
     match action {
         Action::Upgrade => sel!(upgrade:),
+        Action::Install => sel!(install:),
         Action::CheckNow => sel!(checkNow:),
         Action::OpenLog => sel!(openLog:),
         Action::Quit => sel!(quit:),

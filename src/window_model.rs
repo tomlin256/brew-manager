@@ -56,6 +56,14 @@ impl Tab {
             Self::Install => "Install Homebrew Packages",
         }
     }
+
+    /// The tab's name on the control that chooses it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Upgrade => "Upgrade",
+            Self::Install => "Install",
+        }
+    }
 }
 
 /// What Stop and Quit does.
@@ -1678,6 +1686,8 @@ mod tests {
         assert_eq!(window.tab(), Tab::Upgrade);
         assert_eq!(Tab::Upgrade.title(), "Upgrade Homebrew Packages");
         assert_eq!(Tab::Install.title(), "Install Homebrew Packages");
+        assert_eq!(Tab::Upgrade.label(), "Upgrade");
+        assert_eq!(Tab::Install.label(), "Install");
         window.open(Tab::Install);
         assert_eq!(window.tab(), Tab::Install);
         window.open(Tab::Upgrade);

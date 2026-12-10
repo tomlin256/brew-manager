@@ -7,25 +7,27 @@
 // full license information.
 // =============================================================================
 
-//! The upgrade window drawn from its model in real AppKit objects, driven
-//! through its controls and the worker's answers. Its alerts are held, not
-//! shown, and its quit is counted. AppKit wants the main thread, so this
-//! test has no harness: `main` runs each test in turn and a failure panics,
-//! failing the run.
+//! The packages window drawn from its model in real AppKit objects, driven
+//! through its controls and the worker's answers. It holds back: it never
+//! comes to the front, its alerts are held, not shown, and its quit is
+//! counted. AppKit wants the main thread, so this test has no harness:
+//! `main` runs each test in turn and a failure panics, failing the run.
 
-use brew_manager::app::window::{self, Sheets, TITLE, Upgrades};
+use brew_manager::app::window::{self, Display, Packages};
 use brew_manager::brew::{Kind, Package};
 use brew_manager::relations::{self, Key};
-use brew_manager::request::{Ended, Plan, Ran, Request};
+use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
+use brew_manager::search::{self, Listed, Query, Results, Search};
 use brew_manager::status::{GoodCheck, Status};
-use brew_manager::window_model::{Button, Confirmation, OUTPUT_LINES, Phase};
+use brew_manager::window_model::{Button, Confirmation, OUTPUT_LINES, Phase, Tab};
 use brew_manager::worker::{Canceller, Input, Stopper};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSButton, NSControlStateValueOn, NSScrollView, NSTextField, NSTextView, NSView,
+    NSApplication, NSButton, NSControlStateValueOn, NSLineBreakMode, NSScrollView, NSTextField,
+    NSTextView, NSView,
 };
-use objc2_foundation::NSInteger;
+use objc2_foundation::{NSInteger, NSRect, NSString};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
@@ -34,7 +36,7 @@ use std::time::{Duration, SystemTime};
 /// A window whose alerts are held, the receiver of what it sends the
 /// worker, and how many times it quit the app.
 struct Fixture {
-    upgrades: Upgrades,
+    packages: Packages,
     inputs: Receiver<Input>,
     quits: Rc<Cell<u32>>,
 }
@@ -43,11 +45,17 @@ fn fixture(mtm: MainThreadMarker) -> Fixture {
     let (sender, inputs) = mpsc::channel();
     let quits = Rc::new(Cell::new(0));
     let counted = Rc::clone(&quits);
-    let upgrades = Upgrades::new(mtm, sender, Canceller::default(), Sheets::Hold, move || {
-        counted.set(counted.get() + 1);
-    });
+    let packages = Packages::new(
+        mtm,
+        sender,
+        Canceller::default(),
+        Display::Hold,
+        move || {
+            counted.set(counted.get() + 1);
+        },
+    );
     Fixture {
-        upgrades,
+        packages,
         inputs,
         quits,
     }
@@ -65,7 +73,7 @@ fn package(kind: Kind, name: &str, installed: &str, current: &str, pinned: bool)
 
 /// zstd needs lz4 and xz; libtiff, pinned, needs xz and zstd; the cask
 /// wine-stable needs the cask gstreamer-runtime.
-fn packages() -> Vec<Package> {
+fn outdated() -> Vec<Package> {
     vec![
         package(Kind::Formula, "zstd", "1.5.7_1", "1.6.0", false),
         package(Kind::Formula, "lz4", "1.10.0", "1.11.1", false),
@@ -132,8 +140,8 @@ fn cell_of(view: &NSView) -> (String, Option<bool>, bool) {
     (field.stringValue().to_string(), None, false)
 }
 
-fn rows(upgrades: &Upgrades) -> Vec<Seen> {
-    let outline = upgrades.outline();
+fn rows(packages: &Packages) -> Vec<Seen> {
+    let outline = packages.outline();
     (0..outline.numberOfRows())
         .map(|row| {
             let cell = |column| {
@@ -150,23 +158,23 @@ fn rows(upgrades: &Upgrades) -> Vec<Seen> {
                 available: cell(2).0,
                 tick,
                 enabled,
-                expandable: upgrades.is_expandable(row),
+                expandable: packages.is_expandable(row),
             }
         })
         .collect()
 }
 
 /// The rows as (level, title, tick).
-fn outline_of(upgrades: &Upgrades) -> Vec<(NSInteger, String, Option<bool>)> {
-    rows(upgrades)
+fn outline_of(packages: &Packages) -> Vec<(NSInteger, String, Option<bool>)> {
+    rows(packages)
         .into_iter()
         .map(|seen| (seen.level, seen.title, seen.tick))
         .collect()
 }
 
 /// The first row titled `title` at `level`.
-fn row_of(upgrades: &Upgrades, level: NSInteger, title: &str) -> NSInteger {
-    let index = rows(upgrades)
+fn row_of(packages: &Packages, level: NSInteger, title: &str) -> NSInteger {
+    let index = rows(packages)
         .iter()
         .position(|seen| seen.level == level && seen.title == title)
         .unwrap_or_else(|| panic!("no row {title:?} at level {level}"));
@@ -174,8 +182,8 @@ fn row_of(upgrades: &Upgrades, level: NSInteger, title: &str) -> NSInteger {
 }
 
 /// Clicks the tick box of the row `row`.
-fn click_tick(upgrades: &Upgrades, row: NSInteger) {
-    let view = upgrades
+fn click_tick(packages: &Packages, row: NSInteger) {
+    let view = packages
         .outline()
         .viewAtColumn_row_makeIfNecessary(0, row, true)
         .expect("a cell");
@@ -184,8 +192,8 @@ fn click_tick(upgrades: &Upgrades, row: NSInteger) {
 }
 
 /// Lays the window out, so the outline view makes its rows' views.
-fn lay_out(upgrades: &Upgrades) {
-    upgrades.window().display();
+fn lay_out(packages: &Packages) {
+    packages.window().display();
 }
 
 fn key(kind: Kind, name: &str) -> Key {
@@ -196,11 +204,11 @@ fn key(kind: Kind, name: &str) -> Key {
 /// returns it and the request it sent.
 fn asking(mtm: MainThreadMarker) -> (Fixture, Request) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    upgrades.set_status(&status(1, packages()));
-    lay_out(upgrades);
-    click_tick(upgrades, row_of(upgrades, 1, "zstd"));
-    window::click(upgrades.button(Button::Upgrade));
+    let packages = &fixture.packages;
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    click_tick(packages, row_of(packages, 1, "zstd"));
+    window::click(packages.button(Button::Upgrade));
     let Ok(Input::Plan(request)) = fixture.inputs.try_recv() else {
         panic!("Upgrade… sent no plan");
     };
@@ -212,8 +220,8 @@ fn asking(mtm: MainThreadMarker) -> (Fixture, Request) {
 /// upgrade's stopper.
 fn upgrading(mtm: MainThreadMarker) -> (Fixture, Request, Stopper) {
     let (fixture, request) = asking(mtm);
-    fixture.upgrades.planned(&plan(&request));
-    fixture.upgrades.answer_box(true);
+    fixture.packages.planned(&plan(&request));
+    fixture.packages.answer_box(true);
     let Ok(Input::Run(sent, stopper)) = fixture.inputs.try_recv() else {
         panic!("Upgrade in the box sent no upgrade");
     };
@@ -230,8 +238,8 @@ fn plan(request: &Request) -> Plan {
 }
 
 /// The message of the alert the window holds, if it holds one.
-fn sheet_message(upgrades: &Upgrades) -> Option<String> {
-    upgrades
+fn sheet_message(packages: &Packages) -> Option<String> {
+    packages
         .sheet()
         .map(|alert| alert.messageText().to_string())
 }
@@ -241,17 +249,18 @@ fn shown(view: &NSView) -> bool {
 }
 
 /// The buttons shown, each with whether it takes clicks.
-fn buttons(upgrades: &Upgrades) -> Vec<(Button, bool)> {
+fn buttons(packages: &Packages) -> Vec<(Button, bool)> {
     [
         Button::SelectAll,
         Button::SelectNone,
         Button::Upgrade,
+        Button::Install,
         Button::Stop,
         Button::Done,
     ]
     .into_iter()
-    .filter(|button| shown(upgrades.button(*button)))
-    .map(|button| (button, upgrades.button(button).isEnabled()))
+    .filter(|button| shown(packages.button(*button)))
+    .map(|button| (button, packages.button(button).isEnabled()))
     .collect()
 }
 
@@ -263,25 +272,177 @@ fn text_of(area: &NSScrollView) -> String {
         .to_string()
 }
 
+/// Chooses `tab` on the tabs' control, as a click on its segment does.
+fn choose(packages: &Packages, tab: Tab) {
+    let segment = window::TABS
+        .iter()
+        .position(|shown| *shown == tab)
+        .expect("a segment for each tab");
+    packages
+        .tabs()
+        .setSelectedSegment(NSInteger::try_from(segment).expect("a segment number"));
+    window::send_action(packages.tabs());
+}
+
+/// Types `text` in the search field and presses Return.
+fn search_for(packages: &Packages, text: &str) {
+    packages
+        .search_field()
+        .setStringValue(&NSString::from_str(text));
+    window::send_action(packages.search_field());
+}
+
+/// The answer to a search for "fire": the info fixture's packages, which
+/// list 3 of 6 formulae and 5 of 16 casks.
+fn fire() -> Search {
+    let json = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/info-found.json"
+    ))
+    .expect("the info fixture");
+    let listed = |kind, count| Listed {
+        count,
+        packages: search::parse_info(&json, kind).expect("the fixture parses"),
+    };
+    Search {
+        query: Query::new("fire").expect("a text"),
+        result: Ok(Results {
+            formulae: listed(Kind::Formula, 6),
+            casks: listed(Kind::Cask, 16),
+        }),
+    }
+}
+
+/// A row of the Install tab's list as its outline view shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResultRow {
+    level: NSInteger,
+    title: String,
+    version: String,
+    description: String,
+    /// The tick box's state, if the row has one.
+    tick: Option<bool>,
+    /// Whether the tick box takes clicks.
+    enabled: bool,
+}
+
+fn result_rows(packages: &Packages) -> Vec<ResultRow> {
+    let outline = packages.results_outline();
+    (0..outline.numberOfRows())
+        .map(|row| {
+            let cell = |column| {
+                let view = outline
+                    .viewAtColumn_row_makeIfNecessary(column, row, true)
+                    .unwrap_or_else(|| panic!("no view at column {column}, row {row}"));
+                cell_of(&view)
+            };
+            let (title, tick, enabled) = cell(0);
+            ResultRow {
+                level: outline.levelForRow(row),
+                title,
+                version: cell(1).0,
+                description: cell(2).0,
+                tick,
+                enabled,
+            }
+        })
+        .collect()
+}
+
+/// The row of the Install tab's list titled `title`.
+fn result_row_of(packages: &Packages, title: &str) -> NSInteger {
+    let index = result_rows(packages)
+        .iter()
+        .position(|seen| seen.title == title)
+        .unwrap_or_else(|| panic!("no row {title:?} in the list"));
+    NSInteger::try_from(index).expect("a row number")
+}
+
+/// Clicks the tick box of the Install tab's row `row`.
+fn click_found_tick(packages: &Packages, row: NSInteger) {
+    let view = packages
+        .results_outline()
+        .viewAtColumn_row_makeIfNecessary(0, row, true)
+        .expect("a cell");
+    let button = view.downcast_ref::<NSButton>().expect("a tick box");
+    window::click(button);
+}
+
+/// A window on its Install tab that searched for "fire" and lists what it
+/// found; the search sent is taken from its inputs.
+fn found(mtm: MainThreadMarker) -> Fixture {
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    choose(packages, Tab::Install);
+    search_for(packages, "fire");
+    let Ok(Input::Search(query)) = fixture.inputs.try_recv() else {
+        panic!("Return sent no search");
+    };
+    assert_eq!(query.text(), "fire");
+    packages.searched(&fire());
+    lay_out(packages);
+    fixture
+}
+
+/// brew's plan for the install `request`.
+fn install_plan(request: &Request) -> Plan {
+    Plan {
+        request: request.clone(),
+        result: Ok(vec![
+            "==> Would install 1 formula:\narrayfire 3.10.1\n".to_owned(),
+        ]),
+    }
+}
+
+/// A window whose install of arrayfire runs: returns it, the request and
+/// the install's stopper.
+fn installing(mtm: MainThreadMarker) -> (Fixture, Request, Stopper) {
+    let fixture = found(mtm);
+    let packages = &fixture.packages;
+    click_found_tick(packages, result_row_of(packages, "arrayfire"));
+    window::click(packages.button(Button::Install));
+    let Ok(Input::Plan(request)) = fixture.inputs.try_recv() else {
+        panic!("Install… sent no plan");
+    };
+    packages.planned(&install_plan(&request));
+    packages.answer_box(true);
+    let Ok(Input::Run(sent, stopper)) = fixture.inputs.try_recv() else {
+        panic!("Install in the box sent no install");
+    };
+    assert_eq!(sent, request);
+    (fixture, request, stopper)
+}
+
+/// Whether the window's first responder is `view`.
+fn takes_the_keys(packages: &Packages, view: &NSView) -> bool {
+    packages
+        .window()
+        .firstResponder()
+        .is_some_and(|first| std::ptr::eq(Retained::as_ptr(&first).cast::<NSView>(), view))
+}
+
 fn the_tree_follows_the_model(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    assert_eq!(upgrades.window().title().to_string(), TITLE);
+    let packages = &fixture.packages;
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Upgrade Homebrew Packages"
+    );
     assert!(
-        !upgrades.window().isReleasedWhenClosed(),
+        !packages.window().isReleasedWhenClosed(),
         "closing hides the window"
     );
-    let titles: Vec<_> = upgrades
+    let titles: Vec<_> = packages
         .outline()
         .tableColumns()
         .iter()
         .map(|column| column.title().to_string())
         .collect();
     assert_eq!(titles, ["Package", "Installed", "Available"]);
-    assert_eq!(upgrades.outline().numberOfRows(), 0, "no list yet");
+    assert_eq!(packages.outline().numberOfRows(), 0, "no list yet");
 
-    upgrades.set_status(&status(1, packages()));
-    lay_out(upgrades);
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
     let seen = |level, title: &str, installed: &str, available: &str, tick, expandable| Seen {
         level,
         title: title.to_owned(),
@@ -292,7 +453,7 @@ fn the_tree_follows_the_model(mtm: MainThreadMarker) {
         expandable,
     };
     assert_eq!(
-        rows(upgrades),
+        rows(packages),
         [
             seen(0, "Formulae (4)", "", "", None, true),
             seen(1, "libtiff (pinned)", "4.7.1_1", "4.7.2", None, true),
@@ -312,10 +473,10 @@ fn the_tree_follows_the_model(mtm: MainThreadMarker) {
         ]
     );
 
-    upgrades.expand(row_of(upgrades, 1, "zstd"));
-    lay_out(upgrades);
-    let row = row_of(upgrades, 1, "zstd");
-    let under: Vec<_> = rows(upgrades)
+    packages.expand(row_of(packages, 1, "zstd"));
+    lay_out(packages);
+    let row = row_of(packages, 1, "zstd");
+    let under: Vec<_> = rows(packages)
         .into_iter()
         .skip(usize::try_from(row).expect("a row number") + 1)
         .take(2)
@@ -327,9 +488,9 @@ fn the_tree_follows_the_model(mtm: MainThreadMarker) {
             seen(2, "Used by (1)", "", "", None, true),
         ]
     );
-    upgrades.expand(row + 1);
-    lay_out(upgrades);
-    let needs: Vec<_> = rows(upgrades)
+    packages.expand(row + 1);
+    lay_out(packages);
+    let needs: Vec<_> = rows(packages)
         .into_iter()
         .skip(usize::try_from(row).expect("a row number") + 2)
         .take(2)
@@ -346,17 +507,17 @@ fn the_tree_follows_the_model(mtm: MainThreadMarker) {
 
 fn a_tick_box_ticks_its_package_everywhere(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    upgrades.set_status(&status(1, packages()));
-    lay_out(upgrades);
-    upgrades.expand(row_of(upgrades, 1, "libtiff (pinned)"));
-    lay_out(upgrades);
-    upgrades.expand(row_of(upgrades, 2, "Needs (2)"));
-    lay_out(upgrades);
-    assert!(!upgrades.button(Button::Upgrade).isEnabled());
-    click_tick(upgrades, row_of(upgrades, 1, "zstd"));
-    lay_out(upgrades);
-    let zstd: Vec<_> = outline_of(upgrades)
+    let packages = &fixture.packages;
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    packages.expand(row_of(packages, 1, "libtiff (pinned)"));
+    lay_out(packages);
+    packages.expand(row_of(packages, 2, "Needs (2)"));
+    lay_out(packages);
+    assert!(!packages.button(Button::Upgrade).isEnabled());
+    click_tick(packages, row_of(packages, 1, "zstd"));
+    lay_out(packages);
+    let zstd: Vec<_> = outline_of(packages)
         .into_iter()
         .filter(|(_, title, _)| title == "zstd")
         .collect();
@@ -368,24 +529,24 @@ fn a_tick_box_ticks_its_package_everywhere(mtm: MainThreadMarker) {
         ],
         "under libtiff's Needs and in Formulae"
     );
-    assert!(upgrades.button(Button::Upgrade).isEnabled());
-    assert_eq!(upgrades.status().stringValue().to_string(), "1 ticked");
-    click_tick(upgrades, row_of(upgrades, 3, "zstd"));
-    let ticked = outline_of(upgrades)
+    assert!(packages.button(Button::Upgrade).isEnabled());
+    assert_eq!(packages.status().stringValue().to_string(), "1 ticked");
+    click_tick(packages, row_of(packages, 3, "zstd"));
+    let ticked = outline_of(packages)
         .into_iter()
         .filter(|(_, _, tick)| *tick == Some(true))
         .count();
     assert_eq!(ticked, 0, "unticked everywhere");
-    assert!(!upgrades.button(Button::Upgrade).isEnabled());
+    assert!(!packages.button(Button::Upgrade).isEnabled());
 }
 
 fn select_all_and_none_tick_every_unpinned_package(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    upgrades.set_status(&status(1, packages()));
-    lay_out(upgrades);
-    window::click(upgrades.button(Button::SelectAll));
-    let ticks: Vec<_> = outline_of(upgrades)
+    let packages = &fixture.packages;
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    window::click(packages.button(Button::SelectAll));
+    let ticks: Vec<_> = outline_of(packages)
         .into_iter()
         .filter_map(|(_, title, tick)| tick.map(|tick| (title, tick)))
         .collect();
@@ -399,9 +560,9 @@ fn select_all_and_none_tick_every_unpinned_package(mtm: MainThreadMarker) {
             ("wine-stable".to_owned(), true),
         ]
     );
-    window::click(upgrades.button(Button::SelectNone));
+    window::click(packages.button(Button::SelectNone));
     assert!(
-        outline_of(upgrades)
+        outline_of(packages)
             .iter()
             .all(|(_, _, tick)| *tick != Some(true))
     );
@@ -409,34 +570,34 @@ fn select_all_and_none_tick_every_unpinned_package(mtm: MainThreadMarker) {
 
 fn output_lines_append_to_the_text_view(mtm: MainThreadMarker) {
     let (fixture, request, _) = upgrading(mtm);
-    let upgrades = &fixture.upgrades;
-    assert_eq!(text_of(upgrades.output_area()), "");
-    upgrades.run_output("==> Upgrading zstd");
-    upgrades.run_output("Warning: a stand-in upgrades nothing");
+    let packages = &fixture.packages;
+    assert_eq!(text_of(packages.output_area()), "");
+    packages.run_output("==> Upgrading zstd");
+    packages.run_output("Warning: a stand-in upgrades nothing");
     assert_eq!(
-        upgrades.output().string().to_string(),
+        packages.output().string().to_string(),
         "==> Upgrading zstd\nWarning: a stand-in upgrades nothing\n"
     );
 
-    upgrades.ran(&Ran {
+    packages.ran(&Ran {
         request: request.clone(),
         runs: vec![(Kind::Formula, Ended::Finished)],
     });
-    window::click(upgrades.button(Button::Done));
-    window::click(upgrades.button(Button::SelectAll));
-    window::click(upgrades.button(Button::Upgrade));
+    window::click(packages.button(Button::Done));
+    window::click(packages.button(Button::SelectAll));
+    window::click(packages.button(Button::Upgrade));
     let Ok(Input::Plan(next)) = fixture.inputs.try_recv() else {
         panic!("Upgrade… sent no plan");
     };
-    upgrades.planned(&plan(&next));
+    packages.planned(&plan(&next));
     assert_eq!(
-        text_of(upgrades.output_area()),
+        text_of(packages.output_area()),
         "==> Upgrading zstd\nWarning: a stand-in upgrades nothing\n",
         "kept until Upgrade"
     );
-    upgrades.answer_box(true);
+    packages.answer_box(true);
     assert_eq!(
-        text_of(upgrades.output_area()),
+        text_of(packages.output_area()),
         "",
         "a new upgrade's output"
     );
@@ -444,11 +605,11 @@ fn output_lines_append_to_the_text_view(mtm: MainThreadMarker) {
 
 fn the_output_keeps_its_last_lines(mtm: MainThreadMarker) {
     let (fixture, _, _) = upgrading(mtm);
-    let upgrades = &fixture.upgrades;
+    let packages = &fixture.packages;
     for line in 0..OUTPUT_LINES + 2 {
-        upgrades.run_output(&format!("line {line}"));
+        packages.run_output(&format!("line {line}"));
     }
-    let text = upgrades.output().string().to_string();
+    let text = packages.output().string().to_string();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), OUTPUT_LINES);
     assert_eq!(lines.first().copied(), Some("line 2"));
@@ -515,11 +676,11 @@ fn the_chicken_box_is_an_alert_with_the_plan(mtm: MainThreadMarker) {
 
 fn each_phase_shows_its_views(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    assert!(shown(upgrades.tree()) && !shown(upgrades.output_area()));
-    assert!(!shown(upgrades.spinner()));
+    let packages = &fixture.packages;
+    assert!(shown(packages.tree()) && !shown(packages.output_area()));
+    assert!(!shown(packages.spinner()));
     assert_eq!(
-        buttons(upgrades),
+        buttons(packages),
         [
             (Button::SelectAll, false),
             (Button::SelectNone, false),
@@ -529,16 +690,16 @@ fn each_phase_shows_its_views(mtm: MainThreadMarker) {
     );
 
     let (fixture, request) = asking(mtm);
-    let upgrades = &fixture.upgrades;
-    lay_out(upgrades);
-    assert!(matches!(upgrades.phase(), Phase::Planning(_)));
-    assert!(shown(upgrades.spinner()) && shown(upgrades.tree()));
+    let packages = &fixture.packages;
+    lay_out(packages);
+    assert!(matches!(packages.phase(), Phase::Planning(_)));
+    assert!(shown(packages.spinner()) && shown(packages.tree()));
     assert_eq!(
-        upgrades.status().stringValue().to_string(),
+        packages.status().stringValue().to_string(),
         "Asking Homebrew what it would upgrade…"
     );
     assert_eq!(
-        buttons(upgrades),
+        buttons(packages),
         [
             (Button::SelectAll, false),
             (Button::SelectNone, false),
@@ -546,17 +707,17 @@ fn each_phase_shows_its_views(mtm: MainThreadMarker) {
         ]
     );
     assert!(
-        rows(upgrades)
+        rows(packages)
             .iter()
             .filter(|seen| seen.tick.is_some())
             .all(|seen| !seen.enabled),
         "the tree is locked"
     );
-    upgrades.expand(row_of(upgrades, 1, "zstd"));
-    lay_out(upgrades);
-    upgrades.expand(row_of(upgrades, 2, "Needs (2)"));
-    lay_out(upgrades);
-    let made_since: Vec<_> = rows(upgrades)
+    packages.expand(row_of(packages, 1, "zstd"));
+    lay_out(packages);
+    packages.expand(row_of(packages, 2, "Needs (2)"));
+    lay_out(packages);
+    let made_since: Vec<_> = rows(packages)
         .into_iter()
         .filter(|seen| seen.level == 3)
         .map(|seen| (seen.title, seen.tick, seen.enabled))
@@ -570,57 +731,65 @@ fn each_phase_shows_its_views(mtm: MainThreadMarker) {
         "rows opened while it is locked are locked too"
     );
 
-    upgrades.planned(&plan(&request));
-    assert!(matches!(upgrades.phase(), Phase::Confirming { .. }));
-    assert!(!shown(upgrades.spinner()));
-    upgrades.answer_box(false);
-    assert_eq!(upgrades.phase(), Phase::Browsing { notice: None });
-    assert!(upgrades.button(Button::Upgrade).isEnabled(), "still ticked");
+    packages.planned(&plan(&request));
+    assert!(matches!(packages.phase(), Phase::Confirming { .. }));
+    assert!(!shown(packages.spinner()));
+    packages.answer_box(false);
+    assert_eq!(packages.phase(), Phase::Browsing { notice: None });
+    assert!(packages.button(Button::Upgrade).isEnabled(), "still ticked");
 
     let (fixture, request, stopper) = upgrading(mtm);
-    let upgrades = &fixture.upgrades;
-    assert!(!shown(upgrades.tree()) && shown(upgrades.output_area()));
-    assert!(shown(upgrades.spinner()));
-    assert_eq!(upgrades.status().stringValue().to_string(), "Upgrading…");
-    assert_eq!(buttons(upgrades), [(Button::Stop, true)]);
-    window::click(upgrades.button(Button::Stop));
+    let packages = &fixture.packages;
+    assert!(!shown(packages.tree()) && shown(packages.output_area()));
+    assert!(shown(packages.spinner()));
+    assert_eq!(packages.status().stringValue().to_string(), "Upgrading…");
+    assert_eq!(buttons(packages), [(Button::Stop, true)]);
+    packages
+        .window()
+        .makeFirstResponder(Some(packages.output()));
+    packages.open(Tab::Upgrade);
+    assert!(
+        takes_the_keys(packages, packages.output()),
+        "Upgrade… during a run leaves the keys where they are"
+    );
+    window::click(packages.button(Button::Stop));
     assert!(stopper.stopped(), "Stop told the worker");
-    assert_eq!(upgrades.status().stringValue().to_string(), "Stopping…");
-    assert_eq!(buttons(upgrades), [(Button::Stop, false)]);
+    assert_eq!(packages.status().stringValue().to_string(), "Stopping…");
+    assert_eq!(buttons(packages), [(Button::Stop, false)]);
 
-    upgrades.ran(&Ran {
+    packages.ran(&Ran {
         request,
         runs: vec![(Kind::Formula, Ended::Stopped)],
     });
-    assert!(!shown(upgrades.tree()) && shown(upgrades.output_area()));
-    assert!(!shown(upgrades.spinner()));
-    assert_eq!(upgrades.status().stringValue().to_string(), "Stopped");
-    assert_eq!(buttons(upgrades), [(Button::Done, true)]);
-    window::click(upgrades.button(Button::Done));
-    assert!(shown(upgrades.tree()) && !shown(upgrades.output_area()));
+    assert!(!shown(packages.tree()) && shown(packages.output_area()));
+    assert!(!shown(packages.spinner()));
+    assert_eq!(packages.status().stringValue().to_string(), "Stopped");
+    assert_eq!(buttons(packages), [(Button::Done, true)]);
+    window::click(packages.button(Button::Done));
+    assert!(shown(packages.tree()) && !shown(packages.output_area()));
     assert_eq!(fixture.quits.get(), 0);
 }
 
 fn a_failed_plan_shows_its_reason(mtm: MainThreadMarker) {
     let (fixture, request) = asking(mtm);
-    let upgrades = &fixture.upgrades;
+    let packages = &fixture.packages;
     let reason = "brew upgrade --dry-run --formula zstd failed: brew exited with status 1";
-    upgrades.planned(&Plan {
+    packages.planned(&Plan {
         request,
         result: Err(reason.to_owned()),
     });
-    assert_eq!(upgrades.status().stringValue().to_string(), reason);
-    assert!(shown(upgrades.tree()) && !shown(upgrades.spinner()));
-    assert!(upgrades.button(Button::Upgrade).isEnabled());
-    assert_eq!(sheet_message(upgrades), None, "no chicken box");
+    assert_eq!(packages.status().stringValue().to_string(), reason);
+    assert!(shown(packages.tree()) && !shown(packages.spinner()));
+    assert!(packages.button(Button::Upgrade).isEnabled());
+    assert_eq!(sheet_message(packages), None, "no chicken box");
 }
 
 fn the_plan_asked_for_brings_the_chicken_box_once(mtm: MainThreadMarker) {
     let (fixture, request) = asking(mtm);
-    let upgrades = &fixture.upgrades;
-    assert_eq!(sheet_message(upgrades), None, "not before the plan");
-    upgrades.planned(&plan(&request));
-    let alert = upgrades.sheet().expect("the chicken box");
+    let packages = &fixture.packages;
+    assert_eq!(sheet_message(packages), None, "not before the plan");
+    packages.planned(&plan(&request));
+    let alert = packages.sheet().expect("the chicken box");
     assert_eq!(alert.messageText().to_string(), "Upgrade with Homebrew?");
     assert!(
         alert
@@ -636,22 +805,22 @@ fn the_plan_asked_for_brings_the_chicken_box_once(mtm: MainThreadMarker) {
         .expect("the plan below the text");
     assert_eq!(text_of(&area), "==> Would upgrade zstd");
 
-    upgrades.planned(&plan(&request));
-    let again = upgrades.sheet().expect("still the chicken box");
+    packages.planned(&plan(&request));
+    let again = packages.sheet().expect("still the chicken box");
     assert_eq!(
         Retained::as_ptr(&again),
         Retained::as_ptr(&alert),
         "the same plan again brings no second box"
     );
-    upgrades.answer_box(false);
-    assert_eq!(sheet_message(upgrades), None, "Cancel takes it away");
-    upgrades.planned(&plan(&request));
-    assert_eq!(sheet_message(upgrades), None, "a plan not asked for");
-    assert_eq!(upgrades.phase(), Phase::Browsing { notice: None });
+    packages.answer_box(false);
+    assert_eq!(sheet_message(packages), None, "Cancel takes it away");
+    packages.planned(&plan(&request));
+    assert_eq!(sheet_message(packages), None, "a plan not asked for");
+    assert_eq!(packages.phase(), Phase::Browsing { notice: None });
 
     let (fixture, _, _) = upgrading(mtm);
     assert_eq!(
-        sheet_message(&fixture.upgrades),
+        sheet_message(&fixture.packages),
         None,
         "Upgrade takes it away"
     );
@@ -659,26 +828,26 @@ fn the_plan_asked_for_brings_the_chicken_box_once(mtm: MainThreadMarker) {
 
 fn quit_asks_during_an_upgrade_and_quits_once_it_has_ended(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    fixture.upgrades.quit();
+    fixture.packages.quit();
     assert_eq!(fixture.quits.get(), 1, "no upgrade runs: Quit quits");
 
     let (fixture, request, stopper) = upgrading(mtm);
-    let upgrades = &fixture.upgrades;
-    upgrades.quit();
+    let packages = &fixture.packages;
+    packages.quit();
     assert_eq!(fixture.quits.get(), 0, "Quit asks first");
     assert_eq!(
-        sheet_message(upgrades).as_deref(),
+        sheet_message(packages).as_deref(),
         Some("Stop the upgrade and quit?")
     );
-    upgrades.answer_quit(false);
+    packages.answer_quit(false);
     assert!(!stopper.stopped() && fixture.quits.get() == 0, "Cancel");
-    assert_eq!(sheet_message(upgrades), None);
-    upgrades.quit();
-    upgrades.answer_quit(true);
-    assert_eq!(sheet_message(upgrades), None);
+    assert_eq!(sheet_message(packages), None);
+    packages.quit();
+    packages.answer_quit(true);
+    assert_eq!(sheet_message(packages), None);
     assert!(stopper.stopped(), "Stop and Quit stops the upgrade");
     assert_eq!(fixture.quits.get(), 0, "and waits for it to end");
-    upgrades.ran(&Ran {
+    packages.ran(&Ran {
         request,
         runs: vec![(Kind::Formula, Ended::Stopped)],
     });
@@ -687,47 +856,47 @@ fn quit_asks_during_an_upgrade_and_quits_once_it_has_ended(mtm: MainThreadMarker
 
 fn a_new_list_keeps_open_rows_and_ticks(mtm: MainThreadMarker) {
     let fixture = fixture(mtm);
-    let upgrades = &fixture.upgrades;
-    upgrades.set_status(&status(1, packages()));
-    lay_out(upgrades);
-    upgrades.expand(row_of(upgrades, 1, "zstd"));
-    upgrades.collapse(row_of(upgrades, 0, "Casks (2)"));
-    lay_out(upgrades);
-    click_tick(upgrades, row_of(upgrades, 1, "zstd"));
-    let before = outline_of(upgrades);
+    let packages = &fixture.packages;
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    packages.expand(row_of(packages, 1, "zstd"));
+    packages.collapse(row_of(packages, 0, "Casks (2)"));
+    lay_out(packages);
+    click_tick(packages, row_of(packages, 1, "zstd"));
+    let before = outline_of(packages);
 
-    let zstd = row_of(upgrades, 1, "zstd");
-    let made = |upgrades: &Upgrades| {
-        upgrades
+    let zstd = row_of(packages, 1, "zstd");
+    let made = |packages: &Packages| {
+        packages
             .outline()
             .viewAtColumn_row_makeIfNecessary(0, zstd, false)
             .map(|view| Retained::as_ptr(&view))
     };
-    let cell = made(upgrades);
+    let cell = made(packages);
     assert!(cell.is_some());
-    upgrades.set_status(&status(1, packages()));
+    packages.set_status(&status(1, outdated()));
     assert_eq!(
-        made(upgrades),
+        made(packages),
         cell,
         "a status from the same check leaves the tree as it is"
     );
 
-    upgrades.set_status(&status(2, packages()));
-    lay_out(upgrades);
-    assert_eq!(outline_of(upgrades), before);
-    assert!(upgrades.is_expanded(row_of(upgrades, 1, "zstd")));
+    packages.set_status(&status(2, outdated()));
+    lay_out(packages);
+    assert_eq!(outline_of(packages), before);
+    assert!(packages.is_expanded(row_of(packages, 1, "zstd")));
     assert!(
-        !upgrades.is_expanded(row_of(upgrades, 0, "Casks (2)")),
+        !packages.is_expanded(row_of(packages, 0, "Casks (2)")),
         "a closed group stays closed"
     );
 
-    let without_xz: Vec<_> = packages()
+    let without_xz: Vec<_> = outdated()
         .into_iter()
         .filter(|package| package.name != "xz")
         .collect();
-    upgrades.set_status(&status(3, without_xz));
-    lay_out(upgrades);
-    let titles: Vec<_> = outline_of(upgrades)
+    packages.set_status(&status(3, without_xz));
+    lay_out(packages);
+    let titles: Vec<_> = outline_of(packages)
         .into_iter()
         .map(|(level, title, _)| (level, title))
         .collect();
@@ -745,9 +914,433 @@ fn a_new_list_keeps_open_rows_and_ticks(mtm: MainThreadMarker) {
     .collect();
     assert_eq!(titles, expected);
     assert_eq!(
-        upgrades.status().stringValue().to_string(),
+        packages.status().stringValue().to_string(),
         "1 ticked",
         "zstd stays ticked"
+    );
+}
+
+fn the_tabs_control_chooses_the_tab(mtm: MainThreadMarker) {
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    let tabs = packages.tabs();
+    let labels: Vec<_> = (0..tabs.segmentCount())
+        .map(|segment| tabs.labelForSegment(segment).map(|label| label.to_string()))
+        .collect();
+    assert_eq!(
+        labels,
+        [Some("Upgrade".to_owned()), Some("Install".to_owned())]
+    );
+    assert_eq!(tabs.selectedSegment(), 0);
+    assert!(tabs.isEnabled());
+    assert!(shown(packages.tree()));
+    assert!(!shown(packages.search_field()) && !shown(packages.results()));
+
+    choose(packages, Tab::Install);
+    assert_eq!(packages.tab(), Tab::Install);
+    assert_eq!(tabs.selectedSegment(), 1);
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Install Homebrew Packages"
+    );
+    assert!(shown(packages.search_field()) && shown(packages.results()));
+    assert!(!shown(packages.tree()) && !shown(packages.output_area()));
+    assert!(
+        packages.search_field().currentEditor().is_some(),
+        "the search field takes the keys"
+    );
+    assert_eq!(
+        packages
+            .search_field()
+            .placeholderString()
+            .map(|text| text.to_string())
+            .as_deref(),
+        Some(window::SEARCH_PLACEHOLDER)
+    );
+    let titles: Vec<_> = packages
+        .results_outline()
+        .tableColumns()
+        .iter()
+        .map(|column| column.title().to_string())
+        .collect();
+    assert_eq!(titles, ["Package", "Version", "Description"]);
+    assert_eq!(
+        buttons(packages),
+        [(Button::SelectNone, false), (Button::Install, false)]
+    );
+    assert_eq!(packages.status().stringValue().to_string(), "0 ticked");
+
+    choose(packages, Tab::Upgrade);
+    assert_eq!(tabs.selectedSegment(), 0);
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Upgrade Homebrew Packages"
+    );
+    assert!(shown(packages.tree()));
+    assert!(!shown(packages.search_field()) && !shown(packages.results()));
+    assert!(
+        takes_the_keys(packages, packages.outline()),
+        "the tree takes the keys"
+    );
+
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    click_tick(packages, row_of(packages, 1, "zstd"));
+    window::click(packages.button(Button::Upgrade));
+    assert!(!tabs.isEnabled(), "no tab switch while asking");
+    choose(packages, Tab::Install);
+    assert_eq!(packages.tab(), Tab::Upgrade);
+    assert_eq!(tabs.selectedSegment(), 0, "the control shows the tab shown");
+}
+
+fn the_tabs_control_sits_above_both_tabs_lists(mtm: MainThreadMarker) {
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    let top = |frame: NSRect| frame.origin.y + frame.size.height;
+    let tabs = packages.tabs().frame();
+    let field = packages.search_field().frame();
+    let results = packages.results().frame();
+    let tree = packages.tree().frame();
+    assert!(
+        tabs.origin.y > top(field),
+        "the tabs above the search field"
+    );
+    assert!(
+        field.origin.y > top(results),
+        "the search field above the list"
+    );
+    assert_eq!(top(field), top(tree), "the search field tops the tab");
+    assert_eq!(results.origin.y, tree.origin.y);
+    assert_eq!(
+        (results.origin.x, results.size.width),
+        (tree.origin.x, tree.size.width)
+    );
+    assert_eq!(
+        packages.output_area().frame(),
+        tree,
+        "the output where the tree is"
+    );
+    let width = packages
+        .window()
+        .contentView()
+        .expect("a content view")
+        .frame()
+        .size
+        .width;
+    let centre = tabs.origin.x + tabs.size.width / 2.0;
+    assert!((centre - width / 2.0).abs() <= 1.0, "the tabs centred");
+}
+
+fn return_in_the_search_field_sends_the_trimmed_text(mtm: MainThreadMarker) {
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    choose(packages, Tab::Install);
+    search_for(packages, "  fire ");
+    let Ok(Input::Search(query)) = fixture.inputs.try_recv() else {
+        panic!("Return sent no search");
+    };
+    assert_eq!(query.text(), "fire");
+    assert!(shown(packages.spinner()));
+    assert_eq!(
+        packages.status().stringValue().to_string(),
+        "Searching Homebrew for “fire”…"
+    );
+    search_for(packages, "fire");
+    assert!(
+        matches!(fixture.inputs.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "the text of the search running is sent again"
+    );
+    packages.searched(&fire());
+    assert!(!shown(packages.spinner()));
+    assert_eq!(packages.status().stringValue().to_string(), "0 ticked");
+    assert!(packages.results_outline().numberOfRows() > 0);
+    search_for(packages, "   ");
+    assert!(
+        matches!(fixture.inputs.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "a blank text was sent"
+    );
+    assert_eq!(
+        packages.results_outline().numberOfRows(),
+        0,
+        "a blank text empties the list"
+    );
+}
+
+fn a_search_answer_lists_what_it_found(mtm: MainThreadMarker) {
+    let fixture = found(mtm);
+    let packages = &fixture.packages;
+    let seen =
+        |level, title: &str, version: &str, description: &str, tick: Option<bool>| ResultRow {
+            level,
+            title: title.to_owned(),
+            version: version.to_owned(),
+            description: description.to_owned(),
+            tick,
+            enabled: tick.is_some(),
+        };
+    let more = |count: &str| format!("{count} more not shown: a longer text narrows the search");
+    assert_eq!(
+        result_rows(packages),
+        [
+            seen(0, "Formulae (6)", "", "", None),
+            seen(
+                1,
+                "arrayfire",
+                "3.10.1",
+                "General purpose GPU library",
+                Some(false)
+            ),
+            seen(
+                1,
+                "gh (installed)",
+                "2.106.1",
+                "GitHub command-line tool",
+                None
+            ),
+            seen(
+                1,
+                "go",
+                "1.27.5",
+                "Open source programming language to build simple/reliable/efficient software",
+                Some(false)
+            ),
+            seen(1, &more("3"), "", "", None),
+            seen(0, "Casks (16)", "", "", None),
+            seen(
+                1,
+                "firefox",
+                "162.0",
+                "(Mozilla Firefox) Web browser",
+                Some(false)
+            ),
+            seen(
+                1,
+                "firefox@nightly",
+                "164.0a1",
+                "(Mozilla Firefox Nightly) Web browser",
+                Some(false)
+            ),
+            seen(
+                1,
+                "claude (installed)",
+                "18.57950.1",
+                "(Claude) Anthropic's official Claude AI desktop app",
+                None
+            ),
+            seen(
+                1,
+                "firebase-admin (disabled)",
+                "1.0.1",
+                "(Firebase Admin) Admin user interface for Firebase",
+                None
+            ),
+            seen(
+                1,
+                "firefly-shimmer (deprecated)",
+                "2.2.2",
+                "(Firefly Shimmer) Official wallet for IOTA",
+                Some(false)
+            ),
+            seen(1, &more("11"), "", "", None),
+        ]
+    );
+    let description = packages
+        .results_outline()
+        .viewAtColumn_row_makeIfNecessary(2, 1, true)
+        .expect("a cell");
+    let description = description.downcast_ref::<NSTextField>().expect("a label");
+    assert_eq!(
+        description.lineBreakMode(),
+        NSLineBreakMode::ByTruncatingTail,
+        "a long description ends in …"
+    );
+
+    packages.collapse_found(result_row_of(packages, "Casks (16)"));
+    search_for(packages, "fire");
+    assert!(matches!(fixture.inputs.try_recv(), Ok(Input::Search(_))));
+    packages.searched(&fire());
+    lay_out(packages);
+    let titles: Vec<_> = result_rows(packages)
+        .into_iter()
+        .map(|seen| seen.title)
+        .collect();
+    assert_eq!(
+        titles.last().map(String::as_str),
+        Some("Casks (16)"),
+        "a closed group stays closed: {titles:?}"
+    );
+    assert_eq!(titles.len(), 6, "an open group stays open: {titles:?}");
+}
+
+fn an_install_runs_from_the_install_tab_and_searches_again(mtm: MainThreadMarker) {
+    let fixture = found(mtm);
+    let packages = &fixture.packages;
+    assert_eq!(
+        buttons(packages),
+        [(Button::SelectNone, false), (Button::Install, false)]
+    );
+    click_found_tick(packages, result_row_of(packages, "arrayfire"));
+    assert_eq!(
+        buttons(packages),
+        [(Button::SelectNone, true), (Button::Install, true)]
+    );
+    assert_eq!(packages.status().stringValue().to_string(), "1 ticked");
+    let arrayfire = result_row_of(packages, "arrayfire");
+    click_found_tick(packages, arrayfire);
+    assert_eq!(packages.status().stringValue().to_string(), "0 ticked");
+    click_found_tick(packages, arrayfire);
+    window::click(packages.button(Button::SelectNone));
+    assert_eq!(
+        result_rows(packages)[usize::try_from(arrayfire).expect("a row")].tick,
+        Some(false)
+    );
+    click_found_tick(packages, arrayfire);
+    choose(packages, Tab::Install);
+    let editor = packages
+        .search_field()
+        .currentEditor()
+        .expect("the search field takes the keys");
+    editor.setString(&NSString::from_str("firefox"));
+    window::click(packages.button(Button::Install));
+    let Ok(Input::Plan(request)) = fixture.inputs.try_recv() else {
+        panic!("Install… sent no plan");
+    };
+    assert_eq!(request.verb(), Verb::Install);
+    assert_eq!(request.keys(), [key(Kind::Formula, "arrayfire")]);
+    assert_eq!(
+        packages.status().stringValue().to_string(),
+        "Asking Homebrew what it would install…"
+    );
+    assert!(!packages.tabs().isEnabled() && !packages.search_field().isEnabled());
+    assert!(
+        packages.search_field().currentEditor().is_none(),
+        "the search field gives up the keys"
+    );
+    assert_eq!(
+        packages.search_field().stringValue().to_string(),
+        "firefox",
+        "and keeps the text typed"
+    );
+    choose(packages, Tab::Install);
+    assert!(
+        packages.search_field().currentEditor().is_none(),
+        "the search field takes no keys while asking"
+    );
+    assert!(
+        result_rows(packages)
+            .iter()
+            .filter(|seen| seen.tick.is_some())
+            .all(|seen| !seen.enabled),
+        "the list is locked"
+    );
+    packages.searched(&fire());
+    lay_out(packages);
+    assert!(
+        result_rows(packages)
+            .iter()
+            .filter(|seen| seen.tick.is_some())
+            .all(|seen| !seen.enabled),
+        "a list that comes while asking is locked too"
+    );
+
+    packages.planned(&install_plan(&request));
+    let alert = packages.sheet().expect("the chicken box");
+    assert_eq!(alert.messageText().to_string(), "Install with Homebrew?");
+    assert!(
+        alert
+            .informativeText()
+            .to_string()
+            .starts_with("You ticked arrayfire. "),
+        "{}",
+        alert.informativeText()
+    );
+    let answers: Vec<_> = alert
+        .buttons()
+        .iter()
+        .map(|button| {
+            (
+                button.title().to_string(),
+                button.keyEquivalent().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("Install".to_owned(), "\r".to_owned()),
+            ("Cancel".to_owned(), "\u{1b}".to_owned())
+        ]
+    );
+    packages.answer_box(false);
+    assert_eq!(packages.phase(), Phase::Browsing { notice: None });
+    assert!(shown(packages.results()) && packages.search_field().isEnabled());
+
+    window::click(packages.button(Button::Install));
+    let Ok(Input::Plan(request)) = fixture.inputs.try_recv() else {
+        panic!("Install… sent no plan");
+    };
+    packages.planned(&install_plan(&request));
+    packages.answer_box(true);
+    let Ok(Input::Run(sent, _)) = fixture.inputs.try_recv() else {
+        panic!("Install in the box sent no install");
+    };
+    assert_eq!(sent, request);
+    assert!(shown(packages.output_area()));
+    assert!(!shown(packages.results()) && !shown(packages.search_field()));
+    assert!(!shown(packages.tree()));
+    assert_eq!(packages.status().stringValue().to_string(), "Installing…");
+    packages.run_output("==> Installing arrayfire");
+    assert_eq!(
+        packages.output().string().to_string(),
+        "==> Installing arrayfire\n"
+    );
+
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Finished)],
+    });
+    assert_eq!(
+        packages.status().stringValue().to_string(),
+        "Install finished"
+    );
+    let Ok(Input::Search(query)) = fixture.inputs.try_recv() else {
+        panic!("the install's end sent no search");
+    };
+    assert_eq!(query.text(), "fire");
+    window::click(packages.button(Button::Done));
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Install Homebrew Packages"
+    );
+    assert!(shown(packages.results()) && shown(packages.search_field()));
+    assert!(!shown(packages.output_area()) && !shown(packages.tree()));
+    assert_eq!(
+        packages.status().stringValue().to_string(),
+        "Searching Homebrew for “fire”…"
+    );
+    assert!(shown(packages.spinner()));
+    assert_eq!(fixture.quits.get(), 0);
+}
+
+fn quit_asks_during_an_install_and_searches_nothing_after(mtm: MainThreadMarker) {
+    let (fixture, request, stopper) = installing(mtm);
+    let packages = &fixture.packages;
+    packages.quit();
+    assert_eq!(
+        sheet_message(packages).as_deref(),
+        Some("Stop the install and quit?")
+    );
+    packages.answer_quit(true);
+    assert!(stopper.stopped(), "Stop and Quit stops the install");
+    assert_eq!(fixture.quits.get(), 0, "and waits for it to end");
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Stopped)],
+    });
+    assert_eq!(fixture.quits.get(), 1);
+    assert!(
+        matches!(fixture.inputs.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "a search was sent as the app quits"
     );
 }
 
@@ -757,7 +1350,7 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 11] = [
+    let tests: [Test; 17] = [
         ("the_tree_follows_the_model", the_tree_follows_the_model),
         (
             "a_tick_box_ticks_its_package_everywhere",
@@ -795,6 +1388,30 @@ fn main() {
         (
             "a_new_list_keeps_open_rows_and_ticks",
             a_new_list_keeps_open_rows_and_ticks,
+        ),
+        (
+            "the_tabs_control_chooses_the_tab",
+            the_tabs_control_chooses_the_tab,
+        ),
+        (
+            "the_tabs_control_sits_above_both_tabs_lists",
+            the_tabs_control_sits_above_both_tabs_lists,
+        ),
+        (
+            "return_in_the_search_field_sends_the_trimmed_text",
+            return_in_the_search_field_sends_the_trimmed_text,
+        ),
+        (
+            "a_search_answer_lists_what_it_found",
+            a_search_answer_lists_what_it_found,
+        ),
+        (
+            "an_install_runs_from_the_install_tab_and_searches_again",
+            an_install_runs_from_the_install_tab_and_searches_again,
+        ),
+        (
+            "quit_asks_during_an_install_and_searches_nothing_after",
+            quit_asks_during_an_install_and_searches_nothing_after,
         ),
     ];
     println!("\nrunning {} tests", tests.len());

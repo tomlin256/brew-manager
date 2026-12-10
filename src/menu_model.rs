@@ -22,6 +22,7 @@
 //! ──────────────
 //! Upgrade…                    ⌘U   enabled while an unpinned package is
 //!                                  outdated or an upgrade or install runs
+//! Install…                    ⌘I   always enabled
 //! Check Now                   ⌘R
 //! Open Log                    ⌘L   only while the app writes its log file
 //! Quit Brew Manager           ⌘Q
@@ -58,12 +59,14 @@ pub struct Icon {
 /// What choosing a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Opens the upgrade window.
+    /// Opens the window on its Upgrade tab.
     Upgrade,
+    /// Opens the window on its Install tab.
+    Install,
     CheckNow,
     /// Opens the log file in the app that opens `.log` files.
     OpenLog,
-    /// Quits, asking first while an upgrade runs.
+    /// Quits, asking first while an upgrade or install runs.
     Quit,
     /// Closes the window in front.
     Close,
@@ -82,7 +85,7 @@ impl Action {
     /// target.
     pub fn for_first_responder(self) -> bool {
         match self {
-            Self::Upgrade | Self::CheckNow | Self::OpenLog | Self::Quit => false,
+            Self::Upgrade | Self::Install | Self::CheckNow | Self::OpenLog | Self::Quit => false,
             Self::Close
             | Self::Undo
             | Self::Redo
@@ -245,6 +248,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
     let mut upgrade = Item::action("Upgrade…", Action::Upgrade, 'u');
     upgrade.enabled = status.changing.is_some() || status.upgradable().next().is_some();
     entries.push(Entry::Item(upgrade));
+    entries.push(Entry::Item(Item::action("Install…", Action::Install, 'i')));
     entries.push(Entry::Item(Item::action(
         "Check Now",
         Action::CheckNow,
@@ -311,8 +315,8 @@ fn row(package: &Package) -> String {
     )
 }
 
-/// A version as the menu and the upgrade window show it: a cask's cut at
-/// its first comma.
+/// A version as the menu and the packages window show it: a cask's cut
+/// at its first comma.
 pub fn version_shown(kind: Kind, version: &str) -> &str {
     match kind {
         Kind::Cask => version.split(',').next().unwrap_or(version),
@@ -567,6 +571,7 @@ mod tests {
                 "Casks (1)",
                 "---",
                 "Upgrade…",
+                "Install…",
                 "Check Now",
                 "Open Log",
                 "Quit Brew Manager",
@@ -626,6 +631,7 @@ mod tests {
                 "Checked 10:31",
                 "---",
                 "Upgrade…",
+                "Install…",
                 "Check Now",
                 "Open Log",
                 "Quit Brew Manager"
@@ -652,6 +658,7 @@ mod tests {
                 "Checking…",
                 "---",
                 "Upgrade…",
+                "Install…",
                 "Check Now",
                 "Open Log",
                 "Quit Brew Manager"
@@ -684,6 +691,7 @@ mod tests {
                 "Casks (1)",
                 "---",
                 "Upgrade…",
+                "Install…",
                 "Check Now",
                 "Open Log",
                 "Quit Brew Manager",
@@ -703,6 +711,7 @@ mod tests {
                 "Check failed: timed out after 5 min",
                 "---",
                 "Upgrade…",
+                "Install…",
                 "Check Now",
                 "Open Log",
                 "Quit Brew Manager"
@@ -794,6 +803,27 @@ mod tests {
                 ..good(vec![], at(10, 31))
             };
             assert!(upgrade(&running), "the window shows the {verb:?}");
+        }
+    }
+
+    #[test]
+    fn install_comes_after_upgrade_and_is_enabled_in_every_state() {
+        for (state, status) in every_state() {
+            let entries = menu(&status);
+            let titles = titles(&entries);
+            let index = |title: &str| {
+                titles
+                    .iter()
+                    .position(|t| t == title)
+                    .unwrap_or_else(|| panic!("{state}: no {title:?} in {titles:?}"))
+            };
+            assert_eq!(index("Upgrade…") + 1, index("Install…"), "{state}");
+            let install = item(&entries, "Install…");
+            assert_eq!(
+                (install.action, install.key, install.enabled),
+                (Some(Action::Install), Some('i'), true),
+                "{state}"
+            );
         }
     }
 
@@ -906,6 +936,7 @@ mod tests {
     fn only_appkits_own_actions_go_to_the_first_responder() {
         let ours = [
             Action::Upgrade,
+            Action::Install,
             Action::CheckNow,
             Action::OpenLog,
             Action::Quit,

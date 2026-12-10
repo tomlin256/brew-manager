@@ -13,15 +13,17 @@
 //! turn and a failure panics, failing the run.
 //!
 //! No test here opens the log: Open Log runs whatever the target was given,
-//! and these targets count, or do nothing. No window here is in front.
+//! and these targets count, or do nothing. No window here is in front: each
+//! holds back (`Display::Hold`), so Upgrade… and Install… show none.
 
 use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
-use brew_manager::app::window::{Sheets, Upgrades};
+use brew_manager::app::window::{Display, Packages};
 use brew_manager::brew::{Kind, Package};
 use brew_manager::menu_model::{self, Entry, Log, TimeFormat};
 use brew_manager::relations::Relations;
 use brew_manager::status::{GoodCheck, Status};
+use brew_manager::window_model::Tab;
 use brew_manager::worker::{Canceller, Input};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -74,14 +76,14 @@ fn entries(packages: Vec<Package>) -> Vec<Entry> {
 
 fn target(mtm: MainThreadMarker) -> Retained<Target> {
     let (inputs, _receiver) = mpsc::channel();
-    let upgrades = Upgrades::new(
+    let packages = Packages::new(
         mtm,
         inputs.clone(),
         Canceller::default(),
-        Sheets::Hold,
+        Display::Hold,
         || {},
     );
-    Target::new(mtm, inputs, upgrades, || {})
+    Target::new(mtm, inputs, packages, || {})
 }
 
 fn items(menu: &NSMenu) -> Vec<Retained<NSMenuItem>> {
@@ -124,6 +126,7 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
             row("Casks (1)", true, ""),
             separator,
             row("Upgrade…", true, "u"),
+            row("Install…", true, "i"),
             row("Check Now", true, "r"),
             row("Open Log", true, "l"),
             row("Quit Brew Manager", true, "q"),
@@ -149,9 +152,10 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
 
     for (index, selector) in [
         (6, sel!(upgrade:)),
-        (7, sel!(checkNow:)),
-        (8, sel!(openLog:)),
-        (9, sel!(quit:)),
+        (7, sel!(install:)),
+        (8, sel!(checkNow:)),
+        (9, sel!(openLog:)),
+        (10, sel!(quit:)),
     ] {
         assert_eq!(items[index].action(), Some(selector), "item {index}");
         assert!(
@@ -194,6 +198,7 @@ fn a_shorter_model_leaves_no_stale_item(mtm: MainThreadMarker) {
             "Checked 10:31",
             "",
             "Upgrade…",
+            "Install…",
             "Check Now",
             "Open Log",
             "Quit Brew Manager"
@@ -205,14 +210,14 @@ fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
     let (inputs, receiver) = mpsc::channel();
     let quits = Rc::new(Cell::new(0));
     let counted = Rc::clone(&quits);
-    let upgrades = Upgrades::new(
+    let packages = Packages::new(
         mtm,
         inputs.clone(),
         Canceller::default(),
-        Sheets::Hold,
+        Display::Hold,
         move || counted.set(counted.get() + 1),
     );
-    let target = Target::new(mtm, inputs, upgrades, || {});
+    let target = Target::new(mtm, inputs, packages, || {});
     let menu = NSMenu::new(mtm);
     menu::render(
         &menu,
@@ -228,18 +233,73 @@ fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
     assert_eq!(quits.get(), 1, "with no upgrade running, Quit quits");
 }
 
-fn open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing(mtm: MainThreadMarker) {
+fn install_and_upgrade_open_the_window_on_their_tabs(mtm: MainThreadMarker) {
     let (inputs, receiver) = mpsc::channel();
-    let upgrades = Upgrades::new(
+    let packages = Packages::new(
         mtm,
         inputs.clone(),
         Canceller::default(),
-        Sheets::Hold,
+        Display::Hold,
+        || panic!("the menu quit the app"),
+    );
+    let target = Target::new(mtm, inputs, packages.clone(), || {});
+    let menu = NSMenu::new(mtm);
+    let first = menu_model::entries(&Status::default(), SystemTime::now(), &FixedTime, Log::File);
+    menu::render(&menu, &first, &target, mtm);
+    let install = menu
+        .itemWithTitle(&NSString::from_str("Install…"))
+        .expect("Install… in the menu");
+    assert!(install.isEnabled(), "Install… before any check");
+    assert_eq!(install.keyEquivalent().to_string(), "i");
+    assert_eq!(install.action(), Some(sel!(install:)));
+    assert!(sends_to(&install, &target));
+
+    menu::render(
+        &menu,
+        &entries(vec![package("node", Kind::Formula, false)]),
+        &target,
+        mtm,
+    );
+    let index = |title: &str| menu.indexOfItemWithTitle(&NSString::from_str(title));
+    assert_eq!(index("Upgrade…") + 1, index("Install…"));
+    menu.performActionForItemAtIndex(index("Install…"));
+    assert_eq!(packages.tab(), Tab::Install);
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Install Homebrew Packages"
+    );
+    assert!(
+        packages.search_field().currentEditor().is_some(),
+        "the search field takes the keys"
+    );
+    menu.performActionForItemAtIndex(index("Upgrade…"));
+    assert_eq!(packages.tab(), Tab::Upgrade);
+    assert_eq!(
+        packages.window().title().to_string(),
+        "Upgrade Homebrew Packages"
+    );
+    assert!(
+        !packages.window().isVisible(),
+        "a window held back stays hidden"
+    );
+    assert!(
+        matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "the worker was told something"
+    );
+}
+
+fn open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing(mtm: MainThreadMarker) {
+    let (inputs, receiver) = mpsc::channel();
+    let packages = Packages::new(
+        mtm,
+        inputs.clone(),
+        Canceller::default(),
+        Display::Hold,
         || panic!("Open Log quit the app"),
     );
     let opened = Rc::new(Cell::new(0));
     let counted = Rc::clone(&opened);
-    let target = Target::new(mtm, inputs, upgrades, move || {
+    let target = Target::new(mtm, inputs, packages, move || {
         counted.set(counted.get() + 1);
     });
     let menu = NSMenu::new(mtm);
@@ -384,14 +444,14 @@ fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
     let (inputs, receiver) = mpsc::channel();
     let quits = Rc::new(Cell::new(0));
     let counted = Rc::clone(&quits);
-    let upgrades = Upgrades::new(
+    let packages = Packages::new(
         mtm,
         inputs.clone(),
         Canceller::default(),
-        Sheets::Hold,
+        Display::Hold,
         move || counted.set(counted.get() + 1),
     );
-    let target = Target::new(mtm, inputs, upgrades, || {});
+    let target = Target::new(mtm, inputs, packages, || {});
     let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
     for key in ["w", "z", "x", "c", "v", "a"] {
         main.performKeyEquivalent(&command(key));
@@ -444,7 +504,7 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 10] = [
+    let tests: [Test; 11] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
@@ -465,6 +525,10 @@ fn main() {
         (
             "check_now_reaches_the_worker_and_quit_the_window",
             check_now_reaches_the_worker_and_quit_the_window,
+        ),
+        (
+            "install_and_upgrade_open_the_window_on_their_tabs",
+            install_and_upgrade_open_the_window_on_their_tabs,
         ),
         (
             "open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing",

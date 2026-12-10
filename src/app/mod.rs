@@ -14,9 +14,9 @@
 //! `unsafe` block says why it is sound in a `// SAFETY:` comment.
 //!
 //! AppKit objects live on the main thread. The worker thread hands each new
-//! [`Status`] to the main queue, where the icon, the menu and the upgrade
-//! window are drawn again, and hands over a plan, an upgrade's output and
-//! its end the same way.
+//! [`Status`] to the main queue, where the icon, the menu and the packages
+//! window are drawn again, and hands over a search's answer, a plan, a run's
+//! output and its end the same way.
 
 pub mod menu;
 pub mod notifications;
@@ -27,6 +27,7 @@ use crate::log_file;
 use crate::menu_model::{self, Log};
 use crate::request::{self, Plan, Ran};
 use crate::schedule::Trigger;
+use crate::search::Search;
 use crate::status::Status;
 use crate::watch::Follower;
 use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
@@ -51,7 +52,7 @@ struct Ui {
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     target: Retained<menu::Target>,
-    upgrades: window::Upgrades,
+    packages: window::Packages,
     time: LocalTime,
     /// Where the app writes its log, which decides whether the menu has
     /// Open Log.
@@ -71,7 +72,7 @@ impl Ui {
         }
         let entries = menu_model::entries(status, SystemTime::now(), &self.time, self.log);
         menu::render(&self.menu, &entries, &self.target, mtm);
-        self.upgrades.set_status(status);
+        self.packages.set_status(status);
     }
 }
 
@@ -127,9 +128,9 @@ fn on_main(work: impl FnOnce(&Ui, MainThreadMarker) + Send + 'static) {
 }
 
 /// What the app does with the worker's news, on the worker thread: it hands
-/// each status to the main queue to be drawn, and each plan, line of an
-/// upgrade's output and upgrade's end to the upgrade window there; asks
-/// macOS whether it may post as each check starts, posts the worker's
+/// each status to the main queue to be drawn, and each search's answer,
+/// plan, line of a run's output and run's end to the packages window there;
+/// asks macOS whether it may post as each check starts, posts the worker's
 /// alerts, and after each check watches Homebrew at the brew the check ran.
 struct AppObserver {
     follower: Follower,
@@ -149,19 +150,24 @@ impl Observer for AppObserver {
         on_main(move |ui, mtm| ui.render(&status, mtm));
     }
 
+    fn searched(&mut self, search: &Search) {
+        let search = search.clone();
+        on_main(move |ui, _| ui.packages.searched(&search));
+    }
+
     fn planned(&mut self, plan: &Plan) {
         let plan = plan.clone();
-        on_main(move |ui, _| ui.upgrades.planned(&plan));
+        on_main(move |ui, _| ui.packages.planned(&plan));
     }
 
     fn run_output(&mut self, line: &str) {
         let line = line.to_owned();
-        on_main(move |ui, _| ui.upgrades.run_output(&line));
+        on_main(move |ui, _| ui.packages.run_output(&line));
     }
 
     fn ran(&mut self, ran: &Ran) {
         let ran = ran.clone();
-        on_main(move |ui, _| ui.upgrades.ran(&ran));
+        on_main(move |ui, _| ui.packages.ran(&ran));
     }
 
     fn checked(&mut self, _trigger: Trigger, outcome: &Outcome) {
@@ -214,11 +220,11 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         notifier,
     };
     let worker = Worker::spawn(settings, receiver, observer);
-    let upgrades = window::Upgrades::new(
+    let packages = window::Packages::new(
         mtm,
         inputs.clone(),
         worker.canceller(),
-        window::Sheets::Show,
+        window::Display::Show,
         move || NSApplication::sharedApplication(mtm).terminate(None),
     );
     let logs_to = if log_path.is_some() {
@@ -226,7 +232,7 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
     } else {
         Log::Elsewhere
     };
-    let target = menu::Target::new(mtm, inputs, upgrades.clone(), move || {
+    let target = menu::Target::new(mtm, inputs, packages.clone(), move || {
         // Without a log file the menu has no Open Log.
         if let Some(path) = &log_path {
             open_log(path, mtm);
@@ -245,7 +251,7 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         item,
         menu,
         target,
-        upgrades,
+        packages,
         time: LocalTime::new(),
         log: logs_to,
     };

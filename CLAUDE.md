@@ -32,7 +32,7 @@ Unit tests live in the file they test (`#[cfg(test)] mod tests`). Tests that run
 
 ## AppKit and `unsafe`
 
-Only `src/app/` calls Apple's frameworks (AppKit, Foundation, UserNotifications) through `objc2`. `unsafe` is denied everywhere else except `src/sys.rs` (libc), and each `unsafe` block carries a `// SAFETY:` comment. AppKit objects stay on the main thread: the worker thread hands each `Status` to the main queue. Tests that need AppKit go in a `harness = false` test, whose `main` is on the main thread. No test opens a file in another app (`NSWorkspace`, `menu::open_in_app`): it would open on the Mac running the gate. Nor does one bring a window or alert to the front: tests build the packages window with `window::Display::Hold`. The menu's target takes what Open Log does as a closure, so tests pass one that counts.
+Only `src/app/` calls Apple's frameworks (AppKit, Foundation, UserNotifications) through `objc2`. `unsafe` is denied everywhere else except `src/sys.rs` (libc), and each `unsafe` block carries a `// SAFETY:` comment. AppKit objects stay on the main thread: the worker thread hands each `Status` to the main queue. Tests that need AppKit go in a `harness = false` test, whose `main` is on the main thread. No test opens a file in another app (`NSWorkspace`, `menu::open_in_app`, `menu::open_in_editor`): it would open on the Mac running the gate. Nor does one bring a window or alert to the front: tests build the packages window with `window::Display::Hold`. The menu's target takes what Open Log and Settings… do as closures, so tests pass ones that count.
 
 ## Gate
 

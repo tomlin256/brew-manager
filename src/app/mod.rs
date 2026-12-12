@@ -23,6 +23,7 @@ pub mod notifications;
 pub mod time;
 pub mod window;
 
+use crate::config;
 use crate::log_file;
 use crate::menu_model::{self, Log};
 use crate::request::{self, Plan, Ran};
@@ -110,8 +111,35 @@ fn open_log(path: &Path, mtm: MainThreadMarker) {
     );
     if let Err(reason) = shown {
         activate(mtm);
-        menu::log_alert(&reason, mtm).runModal();
+        menu::alert(menu::LOG_ALERT, &reason, mtm).runModal();
     }
+}
+
+/// What Settings… does: opens the config at `config_file` in a text editor,
+/// making it first if nothing is there (see [`config::edit`]). When it
+/// cannot, at once or once the editor has tried, the app comes to the front
+/// with an alert that says why; with no config file to open, the alert
+/// gives the reason there is none.
+fn open_settings(config_file: &Result<PathBuf, String>, mtm: MainThreadMarker) {
+    let opened = config_file.as_ref().map_err(Clone::clone).and_then(|path| {
+        config::edit(path, |path| {
+            let shown = path.display().to_string();
+            menu::open_in_editor(path, move |reason| {
+                let reason = format!("{shown}: {reason}");
+                on_main(move |_ui, mtm| settings_alert(&reason, mtm));
+            })
+        })
+    });
+    if let Err(reason) = opened {
+        settings_alert(&reason, mtm);
+    }
+}
+
+/// Brings the app to the front with the alert that Settings… could not open
+/// the config, and why.
+fn settings_alert(reason: &str, mtm: MainThreadMarker) {
+    activate(mtm);
+    menu::alert(menu::SETTINGS_ALERT, reason, mtm).runModal();
 }
 
 /// Runs `work` on the main queue with the app's AppKit objects, once they
@@ -219,6 +247,8 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         follower: Follower::new(inputs.clone()),
         notifier,
     };
+    // Settings… opens the config the worker reads.
+    let config_file = settings.config_file.clone();
     let worker = Worker::spawn(settings, receiver, observer);
     let packages = window::Packages::new(
         mtm,
@@ -232,13 +262,19 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
     } else {
         Log::Elsewhere
     };
-    let target = menu::Target::new(mtm, inputs, packages.clone(), move || {
-        // Without a log file the menu has no Open Log.
-        if let Some(path) = &log_path {
-            open_log(path, mtm);
-        }
-    });
-    // The main menu gives the window in front ⌘Q, ⌘W and the Edit keys.
+    let target = menu::Target::new(
+        mtm,
+        inputs,
+        packages.clone(),
+        move || {
+            // Without a log file the menu has no Open Log.
+            if let Some(path) = &log_path {
+                open_log(path, mtm);
+            }
+        },
+        move || open_settings(&config_file, mtm),
+    );
+    // The main menu gives the window in front ⌘, ⌘Q, ⌘W and the Edit keys.
     let main_menu = menu::main_menu(&menu_model::main_menu(), &target, mtm);
     app.setMainMenu(Some(&main_menu));
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);

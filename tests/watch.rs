@@ -17,6 +17,7 @@
 //! no timeout, until the second arrives: anything the filter wrongly passed
 //! arrives before it.
 
+use brew_manager::config::Config;
 use brew_manager::relations::Relations;
 use brew_manager::watch::{self, Change, Follower, Watch};
 use brew_manager::worker::{Found, Input, Outcome};
@@ -143,7 +144,7 @@ fn a_caskroom_made_later_is_watched_once_the_folders_are_found_again() {
 /// What a check that ran `brew` gives the follower.
 fn checked(brew: Option<PathBuf>) -> Outcome {
     Outcome {
-        config: None,
+        config: Ok(Config::default()),
         brew,
         result: Ok(Found {
             packages: Vec::new(),

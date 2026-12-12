@@ -2,7 +2,7 @@
 
 Closes [#3](https://github.com/tomlin256/brew-manager/issues/3).
 
-Status: awaiting approval, 2026-12-12.
+Status: in progress: approved 2026-12-12 with decisions 1 to 5 as recommended. Step 1 has landed. Deviations are under Outcome.
 
 ## Goal
 
@@ -224,3 +224,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `feat(#3): a changed config gets a check` | The worker holds the record as `read`, set from `Outcome.config` as each check ends, and looks at the top of its loop, so after each check, at each input and at each wake. `Schedule::config_changed` takes no time: the worker calls it only between checks. The test observer, `Record`, gained `edit`, run in `checked`, and `Record::new`. The template does not exist until step 2, so a file of comments written where there was none stands in for it (`comments_alone_get_no_check`); step 2's test that the template reads as the defaults covers the rest. The edit during a check: the stand-in's `FAKE_BREW_BLOCK` (a new `Stand` field, `block`) holds the first check in brew; the test writes the config, writes the stand-in again without the block, so the check after runs through, and interrupts the first. Mutants, each test run alone under a 20 s watchdog, control green, all 10 killed: `config_changed` setting nothing; `start_due` leaving it set (the schedule's tests, and four worker tests hang); `due` ignoring it; the worker not looking; the look's test inverted (the three tests of no extra check hang); the record read again after the check, not what the check read (only the test of an edit during a check); only a good record compared (only the mistake's test); no record kept; the new interval not applied (also `the_config_interval_applies_from_the_check_that_read_it`); a config that cannot be read recorded as the defaults (`check_with_a_bad_config_runs_nothing`). Gate green, 468 tests |

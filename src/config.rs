@@ -7,7 +7,8 @@
 // full license information.
 // =============================================================================
 
-//! The optional config file, `config.toml`, read before each check.
+//! The optional config file, `config.toml`, read before each check and, by
+//! the worker, between checks to find a change.
 //!
 //! No file, or a key left out, gives that key's default. Anything else that
 //! is not exactly right fails, naming the file, the key and what is allowed:
@@ -450,6 +451,16 @@ mod tests {
              \n\
              # Whether to post a notification when packages become outdated.\n\
              # notify = true\n"
+        );
+    }
+
+    #[test]
+    fn the_readme_shows_the_template() {
+        let readme = include_str!("../README.md");
+        let shown = format!("```toml\n{}```\n", template());
+        assert!(
+            readme.contains(&shown),
+            "README.md's Config shows another template"
         );
     }
 

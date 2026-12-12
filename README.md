@@ -11,7 +11,7 @@ A macOS menu bar app that tells you when Homebrew packages can be upgraded, upgr
 | Unpinned packages outdated | `shippingbox.fill` | `!` | 76 updates available |
 | Last check failed | `shippingbox` | `?` | Check failed: *reason* |
 
-Below the header come the time of the last good check ("Upgrading…" while an upgrade runs, "Installing…" while an install runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the window on its Upgrade tab, and is enabled while an unpinned package is outdated or an upgrade or install runs; Install… (⌘I) opens it on its Install tab, ready to search; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade or install runs.
+Below the header come the time of the last good check ("Upgrading…" while an upgrade runs, "Installing…" while an install runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the window on its Upgrade tab, and is enabled while an unpinned package is outdated or an upgrade or install runs; Install… (⌘I) opens it on its Install tab, ready to search; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Settings… (⌘,) opens the config (see [Config](#config)) in a text editor, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade or install runs.
 
 ## The window
 
@@ -44,6 +44,7 @@ Some casks need an administrator's password to upgrade or install, Docker Deskto
 - When it starts.
 - 6 h after the last good check started (`check_interval_hours`), by the wall clock, so a check that fell due while the Mac slept runs within a minute of waking.
 - About 30 s after Homebrew installs, upgrades, removes or pins anything: it watches `Cellar`, `Caskroom` and `var/homebrew/pinned` under Homebrew's prefix.
+- Within a minute of a saved change to what the config says (see [Config](#config)).
 - On Check Now.
 - As soon as an upgrade or install from the window ends.
 - After a failed check: 1 min later, then 2, 4 … min, up to the interval.
@@ -108,21 +109,34 @@ Either way, its config, state and log stay: remove `~/Library/Application Suppor
 
 ## Config
 
-`~/Library/Application Support/brew-manager/config.toml` is optional, and is read before each check, so an edit applies at the next one:
+`~/Library/Application Support/brew-manager/config.toml` is optional. Settings… (⌘,) opens it in the app you chose for `.toml` files, else in TextEdit, and when there is no file, it first makes one that shows each key at its default, commented out:
 
 ```toml
-check_interval_hours = 6               # 1 to 24
-brew_path = "/opt/homebrew/bin/brew"   # an absolute path; found as above if left out
-notify = true                          # post notifications
+# Brew Manager's settings. Each key is shown at its default, commented out:
+# remove the # before a key to set it. A saved change applies within a
+# minute; Check Now applies it at once.
+
+# Hours from the start of a good check to the next check: a whole number,
+# 1 to 24.
+# check_interval_hours = 6
+
+# The brew to run, as an absolute path. Left out, Brew Manager runs
+# /opt/homebrew/bin/brew, else /usr/local/bin/brew.
+# brew_path = "/opt/homebrew/bin/brew"
+
+# Whether to post a notification when packages become outdated.
+# notify = true
 ```
 
-A key left out takes the default shown. A file that does not parse, an unknown key, a value of the wrong type or out of range, or a `brew_path` that is not absolute fails the check (`?`), and the menu names the file, the key and what is allowed.
+The app reads the config at each check, and between checks once a minute: a saved change to what it says gets a check, which applies it, within a minute, and Check Now applies it at once. A change to its comments alone gets none.
+
+A key left out takes the default shown. A file that does not parse, an unknown key, a value of the wrong type or out of range, or a `brew_path` that is not absolute fails the check (`?`), and the menu names the file, the key and what is allowed. TOML takes only straight quotes, `"` or `'`: when the mistake is a curly one (‘ ’ “ ”), which TextEdit types in place of a straight one while Edit > Substitutions > Smart Quotes is on, the reason ends with a line that says so.
 
 ## Files
 
 | Path | Holds |
 |---|---|
-| `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one |
+| `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one, or once you choose Settings…, which makes it |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
 | `~/Library/Logs/brew-manager.log` | a line for each check, each search ("brew search -- fire: 6 formulae, 16 casks", or why it failed), and each `brew upgrade` and `brew install` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. Run from a terminal, the app logs there, and its menu has no Open Log |
 
@@ -132,7 +146,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 cargo run --release -- --check-once
 ```
 
-prints what the menu would show, then exits 0, or 1 after a failed check. `--config PATH` reads another config file, `--brew PATH` runs another brew, and `--help` lists the options.
+prints what the menu would show, then exits 0, or 1 after a failed check. `--config PATH` reads another config file, which Settings… then opens, `--brew PATH` runs another brew, and `--help` lists the options.
 
 ## Development
 
@@ -142,7 +156,7 @@ The gate, which CI runs on `macos-latest` for each push:
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade` or `brew install`, `--dry-run` included; the two tests that run the real brew, a check (`brew outdated`, then `brew info`) and a search for wget (`brew search`, then `brew info`), set `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown; the window's tests hold it back, so it never comes to the front; and no test opens the log in another app: Open Log's tests count its calls. A test makes a disk image and mounts it, hidden from Finder, then ejects it.
+The tests run a stand-in `brew` (`tests/fixtures/fake-brew`), and none runs the real `brew upgrade` or `brew install`, `--dry-run` included; the two tests that run the real brew, a check (`brew outdated`, then `brew info`) and a search for wget (`brew search`, then `brew info`), set `HOMEBREW_NO_AUTO_UPDATE=1`. The helper's dialog is compiled in a test, never shown; the window's tests hold it back, so it never comes to the front; and no test opens the log or the config in another app: the tests of Open Log and Settings… count their calls. A test makes a disk image and mounts it, hidden from Finder, then ejects it.
 
 ### Disk image and releases
 

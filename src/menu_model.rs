@@ -25,6 +25,7 @@
 //! Install…                    ⌘I   always enabled
 //! Check Now                   ⌘R
 //! Open Log                    ⌘L   only while the app writes its log file
+//! Settings…                   ⌘,
 //! Quit Brew Manager           ⌘Q
 //! ```
 
@@ -66,6 +67,9 @@ pub enum Action {
     CheckNow,
     /// Opens the log file in the app that opens `.log` files.
     OpenLog,
+    /// Opens the config in a text editor, making it first if nothing is
+    /// there.
+    Settings,
     /// Quits, asking first while an upgrade or install runs.
     Quit,
     /// Closes the window in front.
@@ -85,7 +89,12 @@ impl Action {
     /// target.
     pub fn for_first_responder(self) -> bool {
         match self {
-            Self::Upgrade | Self::Install | Self::CheckNow | Self::OpenLog | Self::Quit => false,
+            Self::Upgrade
+            | Self::Install
+            | Self::CheckNow
+            | Self::OpenLog
+            | Self::Settings
+            | Self::Quit => false,
             Self::Close
             | Self::Undo
             | Self::Redo
@@ -258,6 +267,11 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         entries.push(Entry::Item(Item::action("Open Log", Action::OpenLog, 'l')));
     }
     entries.push(Entry::Item(Item::action(
+        "Settings…",
+        Action::Settings,
+        ',',
+    )));
+    entries.push(Entry::Item(Item::action(
         "Quit Brew Manager",
         Action::Quit,
         'q',
@@ -269,7 +283,9 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
 /// ⌘ keys its views do not take themselves:
 ///
 /// ```text
-/// Brew Manager   Quit Brew Manager    ⌘Q
+/// Brew Manager   Settings…            ⌘,
+///                ──────────────
+///                Quit Brew Manager    ⌘Q
 /// File           Close                ⌘W
 /// Edit           Undo                 ⌘Z
 ///                Redo                ⇧⌘Z
@@ -285,7 +301,11 @@ pub fn main_menu() -> Vec<Entry> {
     vec![
         menu(
             "Brew Manager",
-            vec![item("Quit Brew Manager", Action::Quit, 'q')],
+            vec![
+                item("Settings…", Action::Settings, ','),
+                Entry::Separator,
+                item("Quit Brew Manager", Action::Quit, 'q'),
+            ],
         ),
         menu("File", vec![item("Close", Action::Close, 'w')]),
         menu(
@@ -574,6 +594,7 @@ mod tests {
                 "Install…",
                 "Check Now",
                 "Open Log",
+                "Settings…",
                 "Quit Brew Manager",
             ]
         );
@@ -634,6 +655,7 @@ mod tests {
                 "Install…",
                 "Check Now",
                 "Open Log",
+                "Settings…",
                 "Quit Brew Manager"
             ]
         );
@@ -661,6 +683,7 @@ mod tests {
                 "Install…",
                 "Check Now",
                 "Open Log",
+                "Settings…",
                 "Quit Brew Manager"
             ]
         );
@@ -694,6 +717,7 @@ mod tests {
                 "Install…",
                 "Check Now",
                 "Open Log",
+                "Settings…",
                 "Quit Brew Manager",
             ]
         );
@@ -714,6 +738,7 @@ mod tests {
                 "Install…",
                 "Check Now",
                 "Open Log",
+                "Settings…",
                 "Quit Brew Manager"
             ]
         );
@@ -743,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn open_log_comes_between_check_now_and_quit_enabled_in_every_state() {
+    fn open_log_comes_between_check_now_and_settings_enabled_in_every_state() {
         for (state, status) in every_state() {
             let entries = menu(&status);
             let titles = titles(&entries);
@@ -755,7 +780,7 @@ mod tests {
             };
             assert_eq!(
                 (index("Check Now") + 1, index("Open Log") + 1),
-                (index("Open Log"), index("Quit Brew Manager")),
+                (index("Open Log"), index("Settings…")),
                 "{state}: {titles:?}"
             );
             let open_log = item(&entries, "Open Log");
@@ -764,6 +789,31 @@ mod tests {
                 (Some(Action::OpenLog), Some('l'), true),
                 "{state}"
             );
+        }
+    }
+
+    #[test]
+    fn settings_comes_right_before_quit_enabled_in_every_state() {
+        for log in [Log::File, Log::Elsewhere] {
+            for (state, status) in every_state() {
+                let entries = entries(&status, at(12, 0), &FakeTime, log);
+                let titles = titles(&entries);
+                let settings = titles
+                    .iter()
+                    .position(|t| t == "Settings…")
+                    .unwrap_or_else(|| panic!("{state}, {log:?}: no Settings… in {titles:?}"));
+                assert_eq!(
+                    titles[settings + 1..],
+                    ["Quit Brew Manager"],
+                    "{state}, {log:?}: {titles:?}"
+                );
+                let item = item(&entries, "Settings…");
+                assert_eq!(
+                    (item.action, item.key, item.enabled),
+                    (Some(Action::Settings), Some(','), true),
+                    "{state}, {log:?}"
+                );
+            }
         }
     }
 
@@ -895,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn the_main_menu_has_quit_close_and_the_edit_items() {
+    fn the_main_menu_has_settings_quit_close_and_the_edit_items() {
         let main = main_menu();
         assert_eq!(titles(&main), ["Brew Manager", "File", "Edit"]);
         let menus: Vec<Vec<_>> = main
@@ -917,7 +967,11 @@ mod tests {
         assert_eq!(
             menus,
             [
-                vec![("Quit Brew Manager", Some(Action::Quit), Some('q'))],
+                vec![
+                    ("Settings…", Some(Action::Settings), Some(',')),
+                    ("---", None, None),
+                    ("Quit Brew Manager", Some(Action::Quit), Some('q')),
+                ],
                 vec![("Close", Some(Action::Close), Some('w'))],
                 vec![
                     ("Undo", Some(Action::Undo), Some('z')),
@@ -939,6 +993,7 @@ mod tests {
             Action::Install,
             Action::CheckNow,
             Action::OpenLog,
+            Action::Settings,
             Action::Quit,
         ];
         let appkits = [

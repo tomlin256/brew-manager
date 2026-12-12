@@ -9,19 +9,23 @@
 
 //! AppKit objects for the menu model: `NSMenu` items from its entries, for
 //! the status item's menu and the app's main menu; SF Symbol images; the
-//! target that Upgrade…, Install…, Check Now, Open Log and Quit send their
-//! actions to; and the opening of a file in another app, with the alert for
-//! when Open Log cannot.
+//! target that Upgrade…, Install…, Check Now, Open Log, Settings… and Quit
+//! send their actions to; and the opening of a file in another app, with the
+//! alert for when Open Log or Settings… cannot.
 
 use crate::app::window::Packages;
 use crate::menu_model::{Action, Entry};
 use crate::window_model::Tab;
 use crate::worker::Input;
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAlert, NSImage, NSMenu, NSMenuItem, NSWorkspace};
-use objc2_foundation::{NSObject, NSString, NSURL, ns_string};
+use objc2_app_kit::{
+    NSAlert, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSWorkspace,
+    NSWorkspaceOpenConfiguration,
+};
+use objc2_foundation::{NSArray, NSError, NSObject, NSString, NSURL, ns_string};
 use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
@@ -29,13 +33,21 @@ use std::time::SystemTime;
 /// What the alert says when Open Log cannot open the log.
 pub const LOG_ALERT: &str = "Brew Manager cannot open its log";
 
+/// What the alert says when Settings… cannot open the config.
+pub const SETTINGS_ALERT: &str = "Brew Manager cannot open its settings";
+
+/// The app that opens the config when no app claims its kind of file, as no
+/// app that comes with macOS claims `.toml`.
+const TEXT_EDIT: &str = "com.apple.TextEdit";
+
 /// What the menu's target needs: where Check Now goes, the packages window,
 /// which Upgrade… and Install… open on their tabs and which Quit goes
-/// through, and what Open Log does.
+/// through, and what Open Log and Settings… do.
 pub struct TargetIvars {
     inputs: Sender<Input>,
     packages: Packages,
     open_log: Box<dyn Fn()>,
+    open_settings: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -79,6 +91,13 @@ define_class!(
             (self.ivars().open_log)();
         }
 
+        // SAFETY: `-(void)settings:(id)sender`, the signature of a menu
+        // item's action.
+        #[unsafe(method(settings:))]
+        fn settings(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().open_settings)();
+        }
+
         // SAFETY: `-(void)quit:(id)sender`, the signature of a menu item's
         // action.
         #[unsafe(method(quit:))]
@@ -93,18 +112,21 @@ define_class!(
 impl Target {
     /// A target that sends Check Now to `inputs`, opens `packages` on its
     /// Upgrade tab on Upgrade… and on its Install tab on Install…, runs
-    /// `open_log` on Open Log, and quits through `packages`, which asks
-    /// first while an upgrade or install runs.
+    /// `open_log` on Open Log and `open_settings` on Settings…, and quits
+    /// through `packages`, which asks first while an upgrade or install
+    /// runs.
     pub fn new(
         mtm: MainThreadMarker,
         inputs: Sender<Input>,
         packages: Packages,
         open_log: impl Fn() + 'static,
+        open_settings: impl Fn() + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TargetIvars {
             inputs,
             packages,
             open_log: Box::new(open_log),
+            open_settings: Box::new(open_settings),
         });
         // SAFETY: NSObject's `init` is its designated initializer, and the
         // ivars are set.
@@ -121,6 +143,7 @@ pub fn selector(action: Action) -> Sel {
         Action::Install => sel!(install:),
         Action::CheckNow => sel!(checkNow:),
         Action::OpenLog => sel!(openLog:),
+        Action::Settings => sel!(settings:),
         Action::Quit => sel!(quit:),
         Action::Close => sel!(performClose:),
         Action::Undo => sel!(undo:),
@@ -141,11 +164,46 @@ pub fn open_in_app(path: &Path) -> bool {
     NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
-/// The alert Open Log shows when it cannot open the log: [`LOG_ALERT`],
-/// then `reason`, which says what failed, and OK.
-pub fn log_alert(reason: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
+/// Opens the file at `path` in a text editor, which comes to the front: the
+/// app macOS opens its kind of file with, as a double click in Finder does,
+/// else TextEdit. Fails at once only when there is no such app; when the
+/// app tries and fails, `failed` gets why, later, on a queue of AppKit's,
+/// which is why it is `Send` and `Sync`. No test calls this: it would open
+/// the file on the Mac running the test.
+pub fn open_in_editor(
+    path: &Path,
+    failed: impl Fn(String) + Send + Sync + 'static,
+) -> Result<(), String> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let editor = workspace
+        .URLForApplicationToOpenURL(&url)
+        .or_else(|| workspace.URLForApplicationWithBundleIdentifier(ns_string!(TEXT_EDIT)))
+        .ok_or_else(|| "no app opens it".to_owned())?;
+    let handler = RcBlock::new(
+        move |_opened: *mut NSRunningApplication, error: *mut NSError| {
+            // SAFETY: AppKit passes nil or an NSError that lives for the
+            // call.
+            if let Some(error) = unsafe { error.as_ref() } {
+                failed(error.localizedDescription().to_string());
+            }
+        },
+    );
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+        &NSArray::from_retained_slice(&[url]),
+        &editor,
+        &NSWorkspaceOpenConfiguration::configuration(),
+        Some(&handler),
+    );
+    Ok(())
+}
+
+/// The alert shown when Open Log or Settings… cannot open its file:
+/// `message` ([`LOG_ALERT`] or [`SETTINGS_ALERT`]), then `reason`, which
+/// says what failed, and OK.
+pub fn alert(message: &str, reason: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(LOG_ALERT));
+    alert.setMessageText(&NSString::from_str(message));
     alert.setInformativeText(&NSString::from_str(reason));
     alert.addButtonWithTitle(ns_string!("OK"));
     alert

@@ -7,14 +7,15 @@
 // full license information.
 // =============================================================================
 
-//! The menu model rendered into real AppKit objects, the main menu, Open
-//! Log's alert, and the notifier in a process with no bundle. AppKit wants
-//! the main thread, so this test has no harness: `main` runs each test in
-//! turn and a failure panics, failing the run.
+//! The menu model rendered into real AppKit objects, the main menu, the
+//! alerts of Open Log and Settings…, and the notifier in a process with no
+//! bundle. AppKit wants the main thread, so this test has no harness: `main`
+//! runs each test in turn and a failure panics, failing the run.
 //!
-//! No test here opens the log: Open Log runs whatever the target was given,
-//! and these targets count, or do nothing. No window here is in front: each
-//! holds back (`Display::Hold`), so Upgrade… and Install… show none.
+//! No test here opens the log or the config: Open Log and Settings… run
+//! whatever the target was given, and these targets count, or do nothing.
+//! No window here is in front: each holds back (`Display::Hold`), so
+//! Upgrade… and Install… show none.
 
 use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
@@ -83,7 +84,55 @@ fn target(mtm: MainThreadMarker) -> Retained<Target> {
         Display::Hold,
         || {},
     );
-    Target::new(mtm, inputs, packages, || {})
+    Target::new(mtm, inputs, packages, || {}, || {})
+}
+
+/// A target that counts the times it runs Open Log's closure and Settings…'
+/// closure, each apart, and that fails the test if it quits; with what it
+/// tells the worker.
+struct Counted {
+    target: Retained<Target>,
+    logs: Rc<Cell<u32>>,
+    settings: Rc<Cell<u32>>,
+    told: mpsc::Receiver<Input>,
+}
+
+impl Counted {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let (inputs, told) = mpsc::channel();
+        let packages = Packages::new(
+            mtm,
+            inputs.clone(),
+            Canceller::default(),
+            Display::Hold,
+            || panic!("the menu quit the app"),
+        );
+        let logs = Rc::new(Cell::new(0));
+        let settings = Rc::new(Cell::new(0));
+        let (log_count, settings_count) = (Rc::clone(&logs), Rc::clone(&settings));
+        let target = Target::new(
+            mtm,
+            inputs,
+            packages,
+            move || log_count.set(log_count.get() + 1),
+            move || settings_count.set(settings_count.get() + 1),
+        );
+        Self {
+            target,
+            logs,
+            settings,
+            told,
+        }
+    }
+
+    /// The times Open Log and Settings… ran.
+    fn runs(&self) -> (u32, u32) {
+        (self.logs.get(), self.settings.get())
+    }
+
+    fn worker_told_nothing(&self) -> bool {
+        matches!(self.told.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
 }
 
 fn items(menu: &NSMenu) -> Vec<Retained<NSMenuItem>> {
@@ -129,6 +178,7 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
             row("Install…", true, "i"),
             row("Check Now", true, "r"),
             row("Open Log", true, "l"),
+            row("Settings…", true, ","),
             row("Quit Brew Manager", true, "q"),
         ]
     );
@@ -155,12 +205,13 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
         (7, sel!(install:)),
         (8, sel!(checkNow:)),
         (9, sel!(openLog:)),
-        (10, sel!(quit:)),
+        (10, sel!(settings:)),
+        (11, sel!(quit:)),
     ] {
         assert_eq!(items[index].action(), Some(selector), "item {index}");
         assert!(
-            items[index].target().is_some(),
-            "item {index} has no target"
+            sends_to(&items[index], &target),
+            "item {index} sends to another target, or none"
         );
     }
     for index in [0, 1] {
@@ -201,6 +252,7 @@ fn a_shorter_model_leaves_no_stale_item(mtm: MainThreadMarker) {
             "Install…",
             "Check Now",
             "Open Log",
+            "Settings…",
             "Quit Brew Manager"
         ]
     );
@@ -217,7 +269,7 @@ fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
         Display::Hold,
         move || counted.set(counted.get() + 1),
     );
-    let target = Target::new(mtm, inputs, packages, || {});
+    let target = Target::new(mtm, inputs, packages, || {}, || {});
     let menu = NSMenu::new(mtm);
     menu::render(
         &menu,
@@ -242,7 +294,7 @@ fn install_and_upgrade_open_the_window_on_their_tabs(mtm: MainThreadMarker) {
         Display::Hold,
         || panic!("the menu quit the app"),
     );
-    let target = Target::new(mtm, inputs, packages.clone(), || {});
+    let target = Target::new(mtm, inputs, packages.clone(), || {}, || {});
     let menu = NSMenu::new(mtm);
     let first = menu_model::entries(&Status::default(), SystemTime::now(), &FixedTime, Log::File);
     menu::render(&menu, &first, &target, mtm);
@@ -288,26 +340,23 @@ fn install_and_upgrade_open_the_window_on_their_tabs(mtm: MainThreadMarker) {
     );
 }
 
-fn open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing(mtm: MainThreadMarker) {
-    let (inputs, receiver) = mpsc::channel();
-    let packages = Packages::new(
-        mtm,
-        inputs.clone(),
-        Canceller::default(),
-        Display::Hold,
-        || panic!("Open Log quit the app"),
-    );
-    let opened = Rc::new(Cell::new(0));
-    let counted = Rc::clone(&opened);
-    let target = Target::new(mtm, inputs, packages, move || {
-        counted.set(counted.get() + 1);
-    });
+fn open_log_and_settings_each_run_their_own_closure_and_tell_the_worker_nothing(
+    mtm: MainThreadMarker,
+) {
+    let counted = Counted::new(mtm);
     let menu = NSMenu::new(mtm);
-    menu::render(&menu, &entries(vec![]), &target, mtm);
-    menu.performActionForItemAtIndex(menu.indexOfItemWithTitle(&NSString::from_str("Open Log")));
-    assert_eq!(opened.get(), 1);
+    menu::render(&menu, &entries(vec![]), &counted.target, mtm);
+    let perform = |title: &str| {
+        let index = menu.indexOfItemWithTitle(&NSString::from_str(title));
+        assert!(index >= 0, "no {title} in the menu");
+        menu.performActionForItemAtIndex(index);
+    };
+    perform("Open Log");
+    assert_eq!(counted.runs(), (1, 0), "after Open Log");
+    perform("Settings…");
+    assert_eq!(counted.runs(), (1, 1), "after Settings…");
     assert!(
-        matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        counted.worker_told_nothing(),
         "the worker was told something"
     );
 }
@@ -363,7 +412,11 @@ fn the_main_menu_follows_its_model(mtm: MainThreadMarker) {
     assert_eq!(
         main_menu_of(&main, &target),
         [
-            vec![row("Quit Brew Manager", "q", Some(sel!(quit:)), true)],
+            vec![
+                row("Settings…", ",", Some(sel!(settings:)), true),
+                row("---", "", None, false),
+                row("Quit Brew Manager", "q", Some(sel!(quit:)), true),
+            ],
             vec![row("Close", "w", Some(sel!(performClose:)), false)],
             vec![
                 row("Undo", "z", Some(sel!(undo:)), false),
@@ -394,8 +447,9 @@ fn the_main_menu_enables_by_validation_and_the_status_menu_as_modelled(mtm: Main
         }
     }
     // With no window in front, nothing answers Close or the Edit items;
-    // the target answers Quit.
+    // the target answers Settings… and Quit.
     let expected = [
+        ("Settings…", true),
         ("Quit Brew Manager", true),
         ("Close", false),
         ("Undo", false),
@@ -451,7 +505,7 @@ fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
         Display::Hold,
         move || counted.set(counted.get() + 1),
     );
-    let target = Target::new(mtm, inputs, packages, || {});
+    let target = Target::new(mtm, inputs, packages, || {}, || {});
     let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
     for key in ["w", "z", "x", "c", "v", "a"] {
         main.performKeyEquivalent(&command(key));
@@ -465,20 +519,40 @@ fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
     );
 }
 
-fn the_log_alert_says_why_with_one_button(mtm: MainThreadMarker) {
-    let reason = "/Users/u/Library/Logs/brew-manager.log: no app opened it";
-    let alert = menu::log_alert(reason, mtm);
-    assert_eq!(
-        alert.messageText().to_string(),
-        "Brew Manager cannot open its log"
+fn command_comma_through_the_main_menu_runs_settings_once(mtm: MainThreadMarker) {
+    let counted = Counted::new(mtm);
+    let main = menu::main_menu(&menu_model::main_menu(), &counted.target, mtm);
+    assert!(main.performKeyEquivalent(&command(",")), "no item took ⌘,");
+    assert_eq!(counted.runs(), (0, 1));
+    assert!(
+        counted.worker_told_nothing(),
+        "the worker was told something"
     );
-    assert_eq!(alert.informativeText().to_string(), reason);
-    let buttons: Vec<_> = alert
-        .buttons()
-        .iter()
-        .map(|button| button.title().to_string())
-        .collect();
-    assert_eq!(buttons, ["OK"]);
+}
+
+fn the_alerts_say_why_with_one_button(mtm: MainThreadMarker) {
+    for (message, says, reason) in [
+        (
+            menu::LOG_ALERT,
+            "Brew Manager cannot open its log",
+            "/Users/u/Library/Logs/brew-manager.log: no app opened it",
+        ),
+        (
+            menu::SETTINGS_ALERT,
+            "Brew Manager cannot open its settings",
+            "/Users/u/a-file/config.toml: Not a directory (os error 20)",
+        ),
+    ] {
+        let alert = menu::alert(message, reason, mtm);
+        assert_eq!(alert.messageText().to_string(), says);
+        assert_eq!(alert.informativeText().to_string(), reason);
+        let buttons: Vec<_> = alert
+            .buttons()
+            .iter()
+            .map(|button| button.title().to_string())
+            .collect();
+        assert_eq!(buttons, ["OK"], "{says}");
+    }
 }
 
 fn each_symbol_resolves_to_a_template_image(_mtm: MainThreadMarker) {
@@ -504,7 +578,7 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 11] = [
+    let tests: [Test; 12] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
@@ -523,6 +597,10 @@ fn main() {
             command_q_through_the_main_menu_quits_once,
         ),
         (
+            "command_comma_through_the_main_menu_runs_settings_once",
+            command_comma_through_the_main_menu_runs_settings_once,
+        ),
+        (
             "check_now_reaches_the_worker_and_quit_the_window",
             check_now_reaches_the_worker_and_quit_the_window,
         ),
@@ -531,12 +609,12 @@ fn main() {
             install_and_upgrade_open_the_window_on_their_tabs,
         ),
         (
-            "open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing",
-            open_log_runs_what_the_target_was_given_and_tells_the_worker_nothing,
+            "open_log_and_settings_each_run_their_own_closure_and_tell_the_worker_nothing",
+            open_log_and_settings_each_run_their_own_closure_and_tell_the_worker_nothing,
         ),
         (
-            "the_log_alert_says_why_with_one_button",
-            the_log_alert_says_why_with_one_button,
+            "the_alerts_say_why_with_one_button",
+            the_alerts_say_why_with_one_button,
         ),
         (
             "each_symbol_resolves_to_a_template_image",

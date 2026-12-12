@@ -15,7 +15,9 @@
 //! plan, upgrade and install itself, one at a time, so an upgrade or install
 //! never meets a check and inputs sent while brew runs wait for it to end.
 //! Each input about checks carries the wall clock time it was sent at, which
-//! is what the schedule goes by.
+//! is what the schedule goes by. Each time it looks, between checks, it
+//! reads the config again: one that says something other than what the last
+//! check read gets a check of its own.
 
 use crate::alerts;
 use crate::brew::{self, Group, Kind, Package, Run, RunError, Timeouts};
@@ -45,9 +47,9 @@ pub struct Found {
 /// What one check found.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The config the check read, if it could; its interval and `notify`
-    /// apply from this check on.
-    pub config: Option<Config>,
+    /// The config the check read, or why it could not read one; its
+    /// interval and `notify` apply from this check on.
+    pub config: Result<Config, String>,
     /// The brew the check ran, if one was found.
     pub brew: Option<PathBuf>,
     /// What the check found, or why it failed.
@@ -70,7 +72,7 @@ pub fn check(
         Ok(config) => config,
         Err(error) => {
             return Outcome {
-                config: None,
+                config: Err(error.clone()),
                 brew: None,
                 result: Err(error),
             };
@@ -80,7 +82,7 @@ pub fn check(
         Ok(brew) => brew,
         Err(error) => {
             return Outcome {
-                config: Some(config),
+                config: Ok(config),
                 brew: None,
                 result: Err(error.to_string()),
             };
@@ -105,7 +107,7 @@ pub fn check(
         }
     });
     Outcome {
-        config: Some(config),
+        config: Ok(config),
         brew: Some(brew),
         result,
     }
@@ -430,19 +432,30 @@ fn run(
         Clock::Wall => SystemTime::now(),
         Clock::Inputs(start) => start,
     };
+    // What the config said when the last check read it: none before the
+    // first check.
+    let mut read: Option<Result<Config, String>> = None;
     loop {
         let now = time_on(settings.clock, input_time);
+        // The config is read again at each look: after each check, at each
+        // input, and at each wake on the wall clock.
+        if let (Ok(config_file), Some(read)) = (&settings.config_file, &read)
+            && config::load(config_file) != *read
+        {
+            schedule.config_changed();
+        }
         if let Some(trigger) = schedule.start_due(now) {
             status.started();
             observer.status(&status);
             let mut outcome = run_check(settings, running);
+            read = Some(outcome.config.clone());
             // The check ends before its alerts are decided, so alerts allowed
             // while they are come at or after the end, and get a check of
             // their own (see `Schedule::alerts_allowed`).
             let finished = time_on(settings.clock, now);
             alert(settings, &mut outcome, &mut observer);
             log_file::write(&log_line(finished, trigger, &outcome.result));
-            if let Some(config) = &outcome.config {
+            if let Ok(config) = &outcome.config {
                 schedule.set_interval(config.check_interval);
             }
             schedule.finished(outcome.result.is_ok(), finished);
@@ -507,7 +520,7 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
             |group| set(Some(group)),
         ),
         Err(error) => Outcome {
-            config: None,
+            config: Err(error.clone()),
             brew: None,
             result: Err(error.clone()),
         },
@@ -684,7 +697,7 @@ fn one_line(text: &str) -> String {
 /// be read or written fails the check, so the menu names it, and nothing is
 /// posted until it is fixed or removed.
 fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observer) {
-    let (Ok(config_file), Some(config), Ok(Found { packages, .. })) =
+    let (Ok(config_file), Ok(config), Ok(Found { packages, .. })) =
         (&settings.config_file, &outcome.config, &outcome.result)
     else {
         return;
@@ -822,6 +835,14 @@ mod tests {
             ),
             "1970-01-01T00:00:00Z check (Retry): failed: brew exited with status 1 | Error: x"
         );
+        assert_eq!(
+            log_line(
+                at(0),
+                Trigger::ConfigChanged,
+                &found(Ok(Relations::default()))
+            ),
+            "1970-01-01T00:00:00Z check (ConfigChanged): 2 outdated, 1 of them pinned"
+        );
     }
 
     #[test]
@@ -885,7 +906,7 @@ mod tests {
     fn a_missing_config_file_fails_every_check_with_its_reason() {
         let running = Mutex::new(None);
         let outcome = run_check(&no_config(), &running);
-        assert!(outcome.config.is_none());
+        assert_eq!(outcome.config, Err(NO_HOME.to_owned()));
         assert_eq!(outcome.result, Err(NO_HOME.to_owned()));
     }
 

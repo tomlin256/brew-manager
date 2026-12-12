@@ -27,6 +27,9 @@
 //! - The end of an upgrade or install starts a check at once, even just
 //!   after a check: the worker runs them and checks one at a time, so the
 //!   one before cannot have seen it.
+//! - A config that says something other than what the last check read
+//!   starts a check at once. The worker reads the config again each time it
+//!   looks, so it finds the change after a check or at its next wake.
 //! - Each Homebrew change restarts a quiet timer; a check starts when it
 //!   expires. Changes during a check count.
 //! - A wall clock earlier than the time a wait started from makes the check
@@ -63,6 +66,8 @@ pub enum Trigger {
     Upgraded,
     /// An install ended.
     Installed,
+    /// The config says something other than what the last check read.
+    ConfigChanged,
 }
 
 /// A check that is due `after` the time `from`, or at once if the wall clock
@@ -102,6 +107,9 @@ pub struct Schedule {
     alerts_allowed: bool,
     /// An upgrade or install ended and no check has started since: which.
     ran: Option<Verb>,
+    /// The config says something other than what the last check read, and
+    /// no check has started since.
+    config_changed: bool,
     /// When the quiet timer expires, if Homebrew changed.
     quiet_until: Option<SystemTime>,
 }
@@ -118,6 +126,7 @@ impl Schedule {
             check_now: false,
             alerts_allowed: false,
             ran: None,
+            config_changed: false,
             quiet_until: None,
         }
     }
@@ -169,6 +178,12 @@ impl Schedule {
         self.ran = Some(verb);
     }
 
+    /// The config says something other than what the last check read: a
+    /// check is due at once.
+    pub fn config_changed(&mut self) {
+        self.config_changed = true;
+    }
+
     /// Homebrew changed at `at`: the quiet timer restarts from then.
     pub fn homebrew_changed(&mut self, at: SystemTime) {
         let until = at.checked_add(QUIET).unwrap_or(at);
@@ -186,6 +201,7 @@ impl Schedule {
         self.check_now = false;
         self.alerts_allowed = false;
         self.ran = None;
+        self.config_changed = false;
         if self
             .quiet_until
             .is_some_and(|until| quiet_expired(until, now))
@@ -211,6 +227,9 @@ impl Schedule {
         }
         if self.alerts_allowed {
             return Some(Trigger::AlertsAllowed);
+        }
+        if self.config_changed {
+            return Some(Trigger::ConfigChanged);
         }
         if next.is_due(now) {
             return Some(next.trigger);
@@ -479,6 +498,38 @@ mod tests {
         assert_eq!(schedule.start_due(t(1)), Some(Trigger::Installed));
         schedule.finished(true, t(2));
         assert_eq!(schedule.start_due(t(3)), None);
+    }
+
+    #[test]
+    fn a_changed_config_starts_a_check_at_once_before_the_interval() {
+        let mut schedule = after_one_good_check();
+        schedule.config_changed();
+        assert_eq!(schedule.next_wake(t(100)), Duration::ZERO);
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::ConfigChanged));
+        schedule.finished(true, t(101));
+        assert_eq!(schedule.next_wake(t(102)), MAX_WAIT);
+        assert_eq!(schedule.start_due(t(102)), None);
+    }
+
+    #[test]
+    fn a_changed_config_starts_a_check_during_a_retrys_wait() {
+        let mut schedule = Schedule::new(INTERVAL);
+        schedule.start_due(t(0));
+        schedule.finished(false, t(0));
+        assert_eq!(schedule.start_due(t(10)), None, "the retry is 1 min away");
+        schedule.config_changed();
+        assert_eq!(schedule.start_due(t(10)), Some(Trigger::ConfigChanged));
+    }
+
+    #[test]
+    fn a_changed_config_starts_a_check_while_the_quiet_timer_runs() {
+        let mut schedule = after_one_good_check();
+        schedule.homebrew_changed(t(1000));
+        schedule.config_changed();
+        assert_eq!(schedule.start_due(t(1001)), Some(Trigger::ConfigChanged));
+        schedule.finished(true, t(1002));
+        assert_eq!(schedule.start_due(t(1029)), None, "the timer runs on");
+        assert_eq!(schedule.start_due(t(1030)), Some(Trigger::HomebrewChanged));
     }
 
     #[test]

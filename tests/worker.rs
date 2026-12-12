@@ -16,6 +16,7 @@
 //! nothing waits on a timer.
 
 use brew_manager::brew::{Kind, Timeouts};
+use brew_manager::config::Config;
 use brew_manager::relations::{Key, Relations};
 use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
 use brew_manager::schedule::Trigger;
@@ -31,7 +32,9 @@ fn fixtures() -> PathBuf {
 }
 
 /// What a stand-in brew does when run: `json`, `exit` and `stderr` for
-/// `brew outdated`; `info` (a fixture, or `""` for no output) and
+/// `brew outdated`, and `block`, a FIFO that a blocked `brew outdated`
+/// writes its pids to (`""` for none); `info` (a fixture, or `""` for no
+/// output) and
 /// `info_exit` for `brew info`; `dry_run_exit` for `brew upgrade --dry-run`
 /// and `brew install --dry-run`; and for `brew upgrade --yes` and
 /// `brew install --yes`, `fail`, the kind option (`--formula` or `--cask`)
@@ -45,6 +48,7 @@ struct Stand<'a> {
     json: &'a str,
     exit: u8,
     stderr: &'a str,
+    block: &'a str,
     info: &'a str,
     info_exit: u8,
     dry_run_exit: u8,
@@ -61,6 +65,7 @@ const EMPTY: Stand<'static> = Stand {
     json: "outdated-empty.json",
     exit: 0,
     stderr: "",
+    block: "",
     info: "info-installed.json",
     info_exit: 0,
     dry_run_exit: 0,
@@ -95,7 +100,7 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     let (search_formula, found) = (fixture(stand.search_formula), fixture(stand.found));
     let script = format!(
         "#!/bin/sh\nFAKE_BREW_JSON='{}' FAKE_BREW_EXIT={} FAKE_BREW_STDERR='{}' \
-         FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
+         FAKE_BREW_BLOCK='{}' FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
          FAKE_BREW_DRY_RUN_EXIT={} FAKE_BREW_FAIL='{}' FAKE_BREW_RUN_BLOCK='{}' \
          FAKE_BREW_SEARCH='{search}' FAKE_BREW_SEARCH_FORMULA='{search_formula}' \
          FAKE_BREW_SEARCH_BLOCK='{}' FAKE_BREW_INFO_FOUND='{found}' \
@@ -103,6 +108,7 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
         fixtures().join(stand.json).display(),
         stand.exit,
         stand.stderr,
+        stand.block,
         stand.info_exit,
         stand.dry_run_exit,
         stand.fail,
@@ -185,14 +191,12 @@ fn check_with_a_bad_config_runs_nothing() {
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "notify = \"yes\"\n").expect("write config");
     let outcome = worker::check(&config, Some(&brew), Timeouts::DEFAULT, |_| {});
-    assert!(outcome.config.is_none());
-    assert_eq!(
-        outcome.result,
-        Err(format!(
-            "{}: notify must be true or false, not \"yes\"",
-            config.display()
-        ))
+    let reason = format!(
+        "{}: notify must be true or false, not \"yes\"",
+        config.display()
     );
+    assert_eq!(outcome.config, Err(reason.clone()));
+    assert_eq!(outcome.result, Err(reason));
     assert_eq!(runs(dir.path()), 0);
 }
 
@@ -202,7 +206,11 @@ fn check_with_a_missing_brew_fails_naming_it() {
     let config = dir.path().join("config.toml");
     let missing = Path::new("/nonexistent/brew");
     let outcome = worker::check(&config, Some(missing), Timeouts::DEFAULT, |_| {});
-    assert!(outcome.config.is_some(), "no file gives the defaults");
+    assert_eq!(
+        outcome.config,
+        Ok(Config::default()),
+        "no file gives the defaults"
+    );
     let error = outcome.result.expect_err("the check fails");
     assert!(
         error.starts_with("cannot run /nonexistent/brew: "),
@@ -328,10 +336,27 @@ struct Record {
     alerts_from: usize,
     /// The checks finished so far.
     checks: usize,
+    /// Runs as each check ends, with how many have ended, counting from 1:
+    /// on the worker's thread, so before the worker looks at the config
+    /// again.
+    edit: Box<dyn FnMut(usize) + Send>,
 }
 
 /// An `alerts_from` for an observer that never posts.
 const NEVER: usize = usize::MAX;
+
+impl Record {
+    /// An observer that sends what it hears to `heard`, can post alerts from
+    /// the check numbered `alerts_from` on, and edits nothing.
+    fn new(heard: mpsc::Sender<Heard>, alerts_from: usize) -> Self {
+        Self {
+            heard,
+            alerts_from,
+            checks: 0,
+            edit: Box::new(|_| {}),
+        }
+    }
+}
 
 impl worker::Observer for Record {
     fn status(&mut self, status: &Status) {
@@ -342,6 +367,7 @@ impl worker::Observer for Record {
 
     fn checked(&mut self, trigger: Trigger, outcome: &worker::Outcome) {
         self.checks += 1;
+        (self.edit)(self.checks);
         self.heard
             .send(Heard::Checked(trigger, outcome.brew.clone()))
             .expect("the test is listening");
@@ -422,12 +448,33 @@ fn settings(dir: &Path, brew: &Path) -> worker::Settings {
 /// and joins the thread. Its observer can post alerts from the check
 /// numbered `alerts_from` on. Returns everything the observer heard.
 fn run_worker_with(settings: worker::Settings, inputs: &[Input], alerts_from: usize) -> Vec<Heard> {
+    run_worker_editing_with(settings, inputs, alerts_from, |_| {})
+}
+
+/// [`run_worker`] with an observer that runs `edit` as each check ends
+/// (see [`Record`]).
+fn run_worker_editing(
+    dir: &Path,
+    brew: &Path,
+    inputs: &[Input],
+    edit: impl FnMut(usize) + Send + 'static,
+) -> Vec<Heard> {
+    run_worker_editing_with(settings(dir, brew), inputs, NEVER, edit)
+}
+
+/// [`run_worker_with`] with an observer that runs `edit` as each check ends
+/// (see [`Record`]).
+fn run_worker_editing_with(
+    settings: worker::Settings,
+    inputs: &[Input],
+    alerts_from: usize,
+    edit: impl FnMut(usize) + Send + 'static,
+) -> Vec<Heard> {
     let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
     let observer = Record {
-        heard: heard_tx,
-        alerts_from,
-        checks: 0,
+        edit: Box::new(edit),
+        ..Record::new(heard_tx, alerts_from)
     };
     let worker = worker::Worker::spawn(settings, input_rx, observer);
     for input in inputs {
@@ -628,6 +675,158 @@ fn a_bad_config_fails_the_check_without_running_brew() {
         "{failure}"
     );
     assert_eq!(brews(&heard), [None], "no brew was run");
+}
+
+/// Why each check ran.
+fn triggers(heard: &[Heard]) -> Vec<Trigger> {
+    heard
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Checked(trigger, _) => Some(*trigger),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes `text` as the config file in `dir`.
+fn write_config(dir: &Path, text: &str) {
+    std::fs::write(dir.join("config.toml"), text).expect("write the config");
+}
+
+/// An edit that writes `text` as the config file in `dir` as the check
+/// numbered `check` ends, counting from 1.
+fn writes(dir: &Path, check: usize, text: &'static str) -> impl FnMut(usize) + Send + 'static {
+    let dir = dir.to_path_buf();
+    move |checks| {
+        if checks == check {
+            write_config(&dir, text);
+        }
+    }
+}
+
+#[test]
+fn a_config_changed_after_a_check_gets_a_check_and_applies_from_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let ticks = [3599, 3600].map(|secs| Input::Tick(after(secs)));
+    let heard = run_worker_editing(
+        dir.path(),
+        &brew,
+        &ticks,
+        writes(dir.path(), 1, "check_interval_hours = 1\n"),
+    );
+    assert_eq!(
+        triggers(&heard),
+        [Trigger::Start, Trigger::ConfigChanged, Trigger::Schedule],
+        "the config's check, then one an hour after it"
+    );
+    assert_checks(&heard, 3);
+    assert_eq!(runs(dir.path()), 3);
+}
+
+#[test]
+fn a_mistake_saved_after_a_check_fails_a_check_and_its_fix_passes_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let config = dir.path().to_path_buf();
+    let heard = run_worker_editing(dir.path(), &brew, &[], move |checks| match checks {
+        1 => write_config(&config, "notify = \"yes\"\n"),
+        2 => write_config(&config, "notify = false\n"),
+        _ => {}
+    });
+    assert_eq!(
+        triggers(&heard),
+        [
+            Trigger::Start,
+            Trigger::ConfigChanged,
+            Trigger::ConfigChanged
+        ]
+    );
+    let results = assert_checks(&heard, 3);
+    assert_eq!(results[0].failure, None);
+    let failure = results[1]
+        .failure
+        .as_deref()
+        .expect("the mistake fails its check");
+    assert!(
+        failure.contains("notify must be true or false"),
+        "{failure}"
+    );
+    assert_eq!(results[2].failure, None, "the fix's check is good");
+    assert_eq!(runs(dir.path()), 2, "the mistake's check ran no brew");
+}
+
+#[test]
+fn comments_alone_get_no_check() {
+    let tick = [Input::Tick(after(6 * 3600 - 1))];
+    // A file of comments where there was none says what no file says.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let comments = writes(dir.path(), 1, "# nothing set\n");
+    let heard = run_worker_editing(dir.path(), &brew, &tick, comments);
+    assert_eq!(triggers(&heard), [Trigger::Start], "a file of comments");
+    // A comment added to a config leaves what it says as it was.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    write_config(dir.path(), "notify = false\n");
+    let comment = writes(dir.path(), 1, "# posts nothing\nnotify = false\n");
+    let heard = run_worker_editing(dir.path(), &brew, &tick, comment);
+    assert_eq!(triggers(&heard), [Trigger::Start], "a comment added");
+}
+
+#[test]
+fn a_config_removed_after_a_check_gets_a_check() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    write_config(dir.path(), "notify = false\n");
+    let config = dir.path().join("config.toml");
+    let heard = run_worker_editing(dir.path(), &brew, &[], move |checks| {
+        if checks == 1 {
+            std::fs::remove_file(&config).expect("remove the config");
+        }
+    });
+    assert_eq!(triggers(&heard), [Trigger::Start, Trigger::ConfigChanged]);
+}
+
+/// A config saved while a check's brew runs gets a check after that one:
+/// the check read the config as it started, before its brew ran. The
+/// stand-in waits in the first check until the test interrupts it.
+#[test]
+fn a_config_saved_while_a_check_runs_gets_a_check_after_it() {
+    use brew_manager::sys::{self, Signal};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fifo = dir.path().join("pids");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let blocking = Stand {
+        block: fifo.to_str().expect("a UTF-8 path"),
+        ..EMPTY
+    };
+    let brew = stand_in(dir.path(), &blocking);
+    let (heard_tx, heard) = mpsc::channel();
+    let (input_tx, input_rx) = mpsc::channel::<Input>();
+    let observer = Record::new(heard_tx, NEVER);
+    let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
+    // Opening the FIFO waits for the first check's brew to block, by which
+    // time the check has read the config.
+    let pids = std::fs::read_to_string(&fifo).expect("read the FIFO");
+    let pid: u32 = pids
+        .split_whitespace()
+        .next()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("the stand-in wrote {pids:?}"));
+    write_config(dir.path(), "check_interval_hours = 1\n");
+    // The next check's brew does not block.
+    stand_in(dir.path(), &EMPTY);
+    sys::kill_group(pid, Signal::Int).expect("the stand-in is interrupted");
+    drop(input_tx);
+    worker.join().expect("the worker thread ends cleanly");
+    let heard: Vec<Heard> = heard.try_iter().collect();
+    assert_eq!(triggers(&heard), [Trigger::Start, Trigger::ConfigChanged]);
+    assert_eq!(runs(dir.path()), 2);
 }
 
 /// The text of each notification posted.
@@ -1218,11 +1417,7 @@ fn assert_stop_ends_a_run_as_control_c_does(request: Request, started: &str) {
     );
     let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
-    let observer = Record {
-        heard: heard_tx,
-        alerts_from: NEVER,
-        checks: 0,
-    };
+    let observer = Record::new(heard_tx, NEVER);
     let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
     let stopper = Stopper::default();
     input_tx
@@ -1645,11 +1840,7 @@ fn cancel_ends_a_blocked_search_as_cancelled() {
     );
     let (heard_tx, heard) = mpsc::channel();
     let (input_tx, input_rx) = mpsc::channel();
-    let observer = Record {
-        heard: heard_tx,
-        alerts_from: NEVER,
-        checks: 0,
-    };
+    let observer = Record::new(heard_tx, NEVER);
     let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
     input_tx
         .send(Input::Search(query("fire")))

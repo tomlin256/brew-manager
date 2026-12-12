@@ -11,9 +11,12 @@
 //!
 //! No file, or a key left out, gives that key's default. Anything else that
 //! is not exactly right fails, naming the file, the key and what is allowed:
-//! there is never a silent default.
+//! there is never a silent default. Settings… opens the file through
+//! [`edit`], which first makes it from [`template`] if nothing is there.
 
-use std::io;
+use crate::brew::BREW_PATHS;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +28,15 @@ pub const DEFAULT_INTERVAL_HOURS: u64 = 6;
 
 /// The range allowed for `check_interval_hours`.
 pub const INTERVAL_HOURS: std::ops::RangeInclusive<u64> = 1..=24;
+
+/// The curly quotes that editors such as TextEdit type in place of `'` and
+/// `"`, which TOML does not take as quotes.
+const CURLY_QUOTES: [char; 4] = ['‘', '’', '“', '”'];
+
+/// The last line of the reason a config is not valid TOML when the text the
+/// error points at holds a curly quote.
+pub const CURLY_QUOTES_LINE: &str = "curly quotes (‘ ’ “ ”) are not quotes to TOML: type straight ones \
+     (\" or '); TextEdit types curly ones while Edit > Substitutions > Smart Quotes is on";
 
 /// What a config file sets, with the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,11 +101,79 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
 }
 
+/// The text Settings… writes to a new config: each key at its default,
+/// commented out, with what it does and allows. It reads as no file does.
+pub fn template() -> String {
+    format!(
+        "# Brew Manager's settings. Each key is shown at its default, commented out:\n\
+         # remove the # before a key to set it. A saved change applies within a\n\
+         # minute; Check Now applies it at once.\n\
+         \n\
+         # Hours from the start of a good check to the next check: a whole number,\n\
+         # {} to {}.\n\
+         # check_interval_hours = {DEFAULT_INTERVAL_HOURS}\n\
+         \n\
+         # The brew to run, as an absolute path. Left out, Brew Manager runs\n\
+         # {}, else {}.\n\
+         # brew_path = \"{}\"\n\
+         \n\
+         # Whether to post a notification when packages become outdated.\n\
+         # notify = {}\n",
+        INTERVAL_HOURS.start(),
+        INTERVAL_HOURS.end(),
+        BREW_PATHS[0],
+        BREW_PATHS[1],
+        BREW_PATHS[0],
+        Config::default().notify,
+    )
+}
+
+/// Readies the config at `path` for editing, as Settings… does, then runs
+/// `opener` on it, which says why it could not open it. With nothing at
+/// `path`, it first makes the file, holding [`template`], and makes its
+/// folder only if that is missing. A file already there is left as it is; a
+/// folder there is an error. The error is for the person who chose
+/// Settings…: the path, then what failed.
+pub fn edit(path: &Path, opener: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    make_if_missing(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    opener(path).map_err(|reason| format!("{}: {reason}", path.display()))
+}
+
+/// Makes the config at `path`, holding [`template`], when nothing is there,
+/// as [`edit`] says.
+fn make_if_missing(path: &Path) -> io::Result<()> {
+    let made = match create_new(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            create_new(path)
+        }
+        made => made,
+    };
+    match made {
+        Ok(mut file) => file.write_all(template().as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::metadata(path)?.is_dir() {
+                Err(io::Error::from_raw_os_error(libc::EISDIR))
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Opens a new file at `path` to write; fails if anything is there, so it
+/// never writes over a file.
+fn create_new(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 /// Validates the text of a config file. The error names the key at fault and
 /// what is allowed, but not the file.
 fn parse(text: &str) -> Result<Config, String> {
-    let table: toml::Table =
-        toml::from_str(text).map_err(|error| format!("not valid TOML: {error}"))?;
+    let table: toml::Table = toml::from_str(text).map_err(|error| not_toml(text, &error))?;
     let mut config = Config::default();
     for (key, value) in &table {
         match key.as_str() {
@@ -141,6 +221,22 @@ fn brew_path(value: &toml::Value) -> Result<PathBuf, String> {
                 shown(value)
             )
         })
+}
+
+/// The reason `text` is not valid TOML: the parser's error, then
+/// [`CURLY_QUOTES_LINE`] when the text the error points at holds a curly
+/// quote.
+fn not_toml(text: &str, error: &toml::de::Error) -> String {
+    let curly = error
+        .span()
+        .and_then(|span| text.get(span))
+        .is_some_and(|pointed| pointed.contains(CURLY_QUOTES));
+    let reason = format!("not valid TOML: {}", error.to_string().trim_end());
+    if curly {
+        format!("{reason}\n{CURLY_QUOTES_LINE}")
+    } else {
+        reason
+    }
 }
 
 /// A value as it would be written in TOML, for error messages.
@@ -334,5 +430,150 @@ mod tests {
             default_path(home),
             Path::new("/Users/someone/Library/Application Support/brew-manager/config.toml")
         );
+    }
+
+    #[test]
+    fn the_template_says_what_each_key_does_and_allows() {
+        assert_eq!(
+            template(),
+            "# Brew Manager's settings. Each key is shown at its default, commented out:\n\
+             # remove the # before a key to set it. A saved change applies within a\n\
+             # minute; Check Now applies it at once.\n\
+             \n\
+             # Hours from the start of a good check to the next check: a whole number,\n\
+             # 1 to 24.\n\
+             # check_interval_hours = 6\n\
+             \n\
+             # The brew to run, as an absolute path. Left out, Brew Manager runs\n\
+             # /opt/homebrew/bin/brew, else /usr/local/bin/brew.\n\
+             # brew_path = \"/opt/homebrew/bin/brew\"\n\
+             \n\
+             # Whether to post a notification when packages become outdated.\n\
+             # notify = true\n"
+        );
+    }
+
+    #[test]
+    fn the_template_reads_as_no_file_does() {
+        let template = template();
+        for line in template.lines() {
+            assert!(line.is_empty() || line.starts_with('#'), "{line:?}");
+        }
+        assert_eq!(parse(&template), Ok(Config::default()));
+    }
+
+    #[test]
+    fn the_template_with_each_key_set_gives_the_defaults() {
+        let key_line = |line: &str| {
+            KEYS.iter()
+                .any(|key| line.starts_with(&format!("# {key} = ")))
+        };
+        let set: String = template()
+            .lines()
+            .map(|line| {
+                let line = if key_line(line) { &line[2..] } else { line };
+                format!("{line}\n")
+            })
+            .collect();
+        for key in KEYS {
+            let lines = set
+                .lines()
+                .filter(|line| line.starts_with(&format!("{key} = ")))
+                .count();
+            assert_eq!(lines, 1, "{key}");
+        }
+        assert_eq!(
+            parse(&set),
+            Ok(Config {
+                brew_path: Some(PathBuf::from("/opt/homebrew/bin/brew")),
+                ..Config::default()
+            })
+        );
+    }
+
+    #[test]
+    fn edit_makes_a_missing_config_and_its_folders_before_it_opens_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = default_path(dir.path());
+        let mut seen = None;
+        let edited = edit(&path, |opened| {
+            let text = std::fs::read_to_string(opened).expect("the config is made");
+            seen = Some((opened.to_owned(), text));
+            Ok(())
+        });
+        assert_eq!(edited, Ok(()));
+        assert_eq!(seen, Some((path, template())));
+    }
+
+    #[test]
+    fn edit_leaves_a_config_there_as_it_is() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for text in ["notify = false\n# mine\n", ""] {
+            let path = write(&dir, text);
+            let mut opened = Vec::new();
+            let edited = edit(&path, |path| {
+                opened.push(path.to_owned());
+                Ok(())
+            });
+            assert_eq!(edited, Ok(()));
+            assert_eq!(opened, std::slice::from_ref(&path));
+            let now = std::fs::read_to_string(&path).expect("read the config");
+            assert_eq!(now, text);
+        }
+    }
+
+    #[test]
+    fn edit_names_the_path_and_the_error_when_it_cannot_make_the_config() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path().join("config.toml");
+        std::fs::create_dir(&folder).expect("a folder at the path");
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "").expect("a file");
+        let below_a_file = file.join("config.toml");
+        for (path, error) in [
+            (&folder, "Is a directory (os error 21)"),
+            (&below_a_file, "Not a directory (os error 20)"),
+        ] {
+            let mut opened = false;
+            let edited = edit(path, |_| {
+                opened = true;
+                Ok(())
+            });
+            assert_eq!(edited, Err(format!("{}: {error}", path.display())));
+            assert!(!opened, "the opener ran for {}", path.display());
+        }
+    }
+
+    #[test]
+    fn edit_names_the_path_when_the_opener_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(&dir, "");
+        let edited = edit(&path, |_| Err("no app opens it".to_owned()));
+        assert_eq!(edited, Err(format!("{}: no app opens it", path.display())));
+    }
+
+    #[test]
+    fn a_curly_quote_gets_a_last_line_that_names_it() {
+        for text in [
+            "brew_path = “/opt/homebrew/bin/brew”\n",
+            "check_interval_hours = ‘6’\n",
+        ] {
+            let error = error_for(text);
+            assert!(error.contains(": not valid TOML: "), "{error}");
+            assert!(
+                error.ends_with(&format!("\n{CURLY_QUOTES_LINE}")),
+                "{error}"
+            );
+            assert!(!error.contains("\n\n"), "a blank line: {error}");
+        }
+    }
+
+    #[test]
+    fn a_curly_quote_in_a_comment_is_valid_and_gets_no_line() {
+        let config = load_text("# say “hi”\nnotify = false\n").1;
+        assert_eq!(config.map(|config| config.notify), Ok(false));
+        let error = error_for("# say “hi”\ncheck_interval_hours = \n");
+        assert!(error.contains("line 2"), "{error}");
+        assert!(!error.contains(CURLY_QUOTES_LINE), "{error}");
     }
 }

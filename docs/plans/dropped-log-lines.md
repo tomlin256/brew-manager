@@ -2,7 +2,7 @@
 
 Closes [#10](https://github.com/tomlin256/brew-manager/issues/10).
 
-Status: proposed 2026-12-13, awaiting approval.
+Status: approved 2026-12-13 with decision 1 as recommended; in progress. Deviations are under Outcome.
 
 ## Goal
 
@@ -111,3 +111,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `fix(#10): a log line that cannot be written is dropped` | The end-to-end test is three tests, which share `checks_go_on_past_lines_not_written`: stderr on a pipe nothing reads, with HOME set (`a_log_line_that_cannot_be_written_is_dropped_and_the_app_goes_on`) and unset (`a_log_line_that_cannot_be_written_is_dropped_with_home_unset_too`), and, added, the log file under HOME, as Finder starts the app, with a file size limit of 0 and SIGXFSZ ignored (`/bin/sh`'s `ulimit -f 0`), so each write fails with EFBIG and writes nothing, as on a full disk (`a_line_the_log_file_cannot_take_is_dropped_and_the_app_goes_on`). That one covers a log whose path `start` recorded, which the pipe tests do not, and checks the log took no line. The pipe is a FIFO whose reading end the test closes before the app starts: on macOS, std's `io::pipe` sets close-on-exec only after `pipe()`, so a process another test starts meanwhile could hold an anonymous pipe's reading end open. The second check's stand-in is ended with SIGTERM to its group, so its child cannot outlive it. `bare_app` is split into `app`, `app_with_no_room` and `as_tested`, and `stand_in_pid` reads the stand-in's pid, for `a_log_replaced_while_the_app_runs_is_made_again` too. The declaration comments, which step 2 listed, changed with the code: `log_file`'s module doc, `start`, `write` and `main`'s. Mutants, each test run alone under a 20 s watchdog, control green, 10 of 11 killed: `write` after `start` printing with `eprintln!`, or panicking on a failed line (the three end-to-end tests hang); `main` starting the log only with HOME set, or `start` recording nothing without it (only the test with HOME unset); the line and its newline in two writes (both unit tests); `write_line` hiding the failure (the failing writer's test); a recorded log's lines printed with `eprintln!` (only the log file's test); `start` recording no path (`a_log_replaced_while_the_app_runs_is_made_again`); the log file's test without its limit (it fails: the log took four lines); the code before this step (the three end-to-end tests hang). The survivor, by design: lines logged before `start` written past the harness's capture fail no test, but put 113 lines in the output of `tests/worker.rs`, against none in the control, so the gate's quiet output shows it. Gate green, 485 tests |

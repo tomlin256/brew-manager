@@ -158,8 +158,10 @@ fn main() -> ExitCode {
             // the agent's stderr to. Either way, that file is made again if it
             // is removed or moved while the app runs, and Open Log opens it.
             // A failure goes unreported: stderr is still the null device, and
-            // nothing else is open yet, so the menu has no Open Log.
-            let log_path = config::home().ok().and_then(|home| log_file::start(&home));
+            // nothing else is open yet, so the menu has no Open Log. With HOME
+            // unset, the log goes where stderr is. From here on, a log line
+            // that cannot be written is dropped.
+            let log_path = log_file::start(config::home().ok().as_deref());
             app::run(
                 worker::Settings {
                     config_file: paths.config_file(),

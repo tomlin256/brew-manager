@@ -10,7 +10,8 @@
 //! The packages window as data: its two tabs, Upgrade's tree of outdated
 //! packages with their relations and tick boxes, and Install's search and
 //! the packages it found; the phases from ticking to a run's end; every text
-//! and button the window shows; and what Quit does while a run goes on.
+//! and button the window shows; and what a quit does while a run goes on,
+//! whether Quit was chosen in the app or AppKit asks before it ends the app.
 //! `src/app/window.rs` draws it and sends the worker what it asks for.
 
 use crate::alerts::NAMES_SHOWN;
@@ -74,6 +75,21 @@ pub enum Quit {
     /// Quit once the upgrade or install has ended; `stop` says whether the
     /// worker is still to be told to stop it, as [`Window::stop`] says.
     AfterRun { stop: bool },
+}
+
+/// What a quit is to do, whether Quit was chosen in the app or AppKit asks
+/// before it ends the app, as on a logout, a restart or Quit in Activity
+/// Monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitAsked {
+    /// Quit now: no upgrade or install runs.
+    Now,
+    /// Ask this question first: "Stop the upgrade and quit?" or "Stop the
+    /// install and quit?".
+    Ask(String),
+    /// Wait: the question shows already, or Stop and Quit was chosen, and
+    /// the app quits once the run has ended.
+    Wait,
 }
 
 /// A row of the Upgrade tab's tree.
@@ -246,8 +262,14 @@ pub struct Window {
     phase: Phase,
     /// The last [`OUTPUT_LINES`] lines of the running or last run.
     output: VecDeque<String>,
-    /// Whether Stop and Quit was chosen during the run.
+    /// Whether the app quits once the run has ended: Stop and Quit was
+    /// chosen during it, or it ended while the question about Quit showed.
     quitting: bool,
+    /// Whether the question about Quit shows, unanswered.
+    asking: bool,
+    /// Whether AppKit waits for the app's answer to whether it may end the
+    /// app.
+    replying: bool,
 }
 
 /// The Install tab's search, its list and its ticks.
@@ -303,6 +325,8 @@ impl Default for Window {
             phase: Phase::Browsing { notice: None },
             output: VecDeque::new(),
             quitting: false,
+            asking: false,
+            replying: false,
         }
     }
 }
@@ -717,12 +741,16 @@ impl Window {
         self.output.iter().map(String::as_str)
     }
 
-    /// The run ended. After an install, unless Stop and Quit was chosen,
+    /// The run ended. A question about Quit still showing goes, taken as Stop
+    /// and Quit, so the app quits. After an install, unless the app quits,
     /// returns the Install tab's text to search for again, which the worker
     /// is to be sent, so the list shows what is now installed.
     pub fn ran(&mut self, ran: &Ran) -> Option<Query> {
         if !matches!(self.phase, Phase::Running { .. }) {
             return None;
+        }
+        if std::mem::take(&mut self.asking) {
+            self.quitting = true;
         }
         self.phase = Phase::Finished(ran.clone());
         if ran.request.verb() != Verb::Install || self.quitting {
@@ -756,9 +784,46 @@ impl Window {
         Some(format!("Stop the {} and quit?", request.verb().command()))
     }
 
-    /// Stop and Quit was chosen: the app quits now if no upgrade or install
-    /// runs, and otherwise once it has ended.
+    /// Quit was chosen in the app: it quits now unless an upgrade or install
+    /// runs. While one does, Quit asks first, unless the question shows
+    /// already or Stop and Quit was chosen: then it waits for the run to end.
+    pub fn quit(&mut self) -> QuitAsked {
+        let Some(question) = self.quit_question() else {
+            return QuitAsked::Now;
+        };
+        if self.asking || self.quitting {
+            return QuitAsked::Wait;
+        }
+        self.asking = true;
+        QuitAsked::Ask(question)
+    }
+
+    /// AppKit asks whether it may end the app, as on a logout, a restart or
+    /// Quit in Activity Monitor: as for [`Self::quit`], and unless the app
+    /// quits now, AppKit waits for the app's answer, which
+    /// [`Self::cancel_quit`] or [`Self::take_reply`] gives.
+    pub fn should_terminate(&mut self) -> QuitAsked {
+        let asked = self.quit();
+        if asked != QuitAsked::Now {
+            self.replying = true;
+        }
+        asked
+    }
+
+    /// Cancel was chosen in the question about Quit: the run goes on, and
+    /// the next quit asks again. Returns whether AppKit waits, to be
+    /// answered no, once; with no question showing, nothing is answered.
+    pub fn cancel_quit(&mut self) -> bool {
+        if !std::mem::take(&mut self.asking) {
+            return false;
+        }
+        std::mem::take(&mut self.replying)
+    }
+
+    /// Stop and Quit was chosen: the question goes, and the app quits now if
+    /// no upgrade or install runs, and otherwise once it has ended.
     pub fn stop_and_quit(&mut self) -> Quit {
+        self.asking = false;
         if !self.quit_asks() {
             return Quit::Now;
         }
@@ -767,9 +832,15 @@ impl Window {
     }
 
     /// Whether the app quits once the run has ended: Stop and Quit was
-    /// chosen during it.
+    /// chosen during it, or it ended while the question about Quit showed.
     pub fn quitting(&self) -> bool {
         self.quitting
+    }
+
+    /// Whether AppKit waits for the app's answer, as the app quits: it is
+    /// then answered yes, in place of the app quitting by itself, once.
+    pub fn take_reply(&mut self) -> bool {
+        std::mem::take(&mut self.replying)
     }
 
     /// What shows around the tab's list or the output.
@@ -1612,6 +1683,136 @@ mod tests {
         let mut window = upgrading();
         assert!(window.stop(), "Stop came first");
         assert_eq!(window.stop_and_quit(), Quit::AfterRun { stop: false });
+        assert!(window.quitting());
+    }
+
+    /// The end of the upgrade [`upgrading`] runs, as `ended` says.
+    fn upgrade_ran(ended: Ended) -> Ran {
+        Ran {
+            request: Request::new(Verb::Upgrade, [formula("zstd")]).expect("a request"),
+            runs: vec![(Kind::Formula, ended)],
+        }
+    }
+
+    fn ask_upgrade() -> QuitAsked {
+        QuitAsked::Ask("Stop the upgrade and quit?".to_owned())
+    }
+
+    #[test]
+    fn with_no_run_every_quit_is_at_once() {
+        let browsing = window();
+        let mut planning = window();
+        planning.set_ticked(&formula("zstd"), true);
+        planning.ask().expect("a request");
+        let confirming = asked(&[formula("zstd")], Ok(vec![]));
+        let mut finished = upgrading();
+        finished.ran(&upgrade_ran(Ended::Finished));
+        for (phase, mut window) in [
+            ("browsing", browsing),
+            ("planning", planning),
+            ("the chicken box", confirming),
+            ("finished", finished),
+        ] {
+            assert_eq!(window.quit(), QuitAsked::Now, "{phase}");
+            assert_eq!(window.should_terminate(), QuitAsked::Now, "{phase}");
+            assert!(!window.take_reply(), "{phase}: AppKit waits");
+        }
+    }
+
+    #[test]
+    fn during_an_upgrade_a_quit_asks_once_and_appkit_waits_for_the_answer() {
+        let mut window = upgrading();
+        assert_eq!(window.quit(), ask_upgrade());
+        assert_eq!(window.quit(), QuitAsked::Wait, "the question shows");
+        assert!(!window.take_reply(), "AppKit asked nothing");
+        let mut window = upgrading();
+        assert_eq!(window.should_terminate(), ask_upgrade());
+        assert_eq!(window.should_terminate(), QuitAsked::Wait);
+        assert!(window.take_reply(), "AppKit waits");
+        assert!(!window.take_reply(), "and is answered once");
+        let mut window = upgrading();
+        assert_eq!(window.quit(), ask_upgrade());
+        assert_eq!(
+            window.should_terminate(),
+            QuitAsked::Wait,
+            "AppKit asks while Quit's question shows"
+        );
+        assert!(window.take_reply(), "and waits for its answer");
+    }
+
+    #[test]
+    fn cancel_answers_appkit_no_if_it_waits_and_the_next_quit_asks_again() {
+        let mut window = upgrading();
+        assert!(!window.cancel_quit(), "no question shows");
+        window.quit();
+        assert!(!window.cancel_quit(), "AppKit does not wait");
+        assert_eq!(window.quit(), ask_upgrade(), "asked again");
+        window.should_terminate();
+        assert!(window.cancel_quit(), "AppKit waits: it gets no");
+        assert!(!window.take_reply(), "it was answered");
+        assert_eq!(window.should_terminate(), ask_upgrade(), "asked again");
+        assert!(window.cancel_quit());
+        assert!(!window.cancel_quit(), "once");
+        assert!(!window.quitting());
+        assert!(
+            matches!(
+                window.phase(),
+                Phase::Running {
+                    stopping: false,
+                    ..
+                }
+            ),
+            "the upgrade goes on"
+        );
+    }
+
+    #[test]
+    fn after_stop_and_quit_every_quit_waits_for_the_run_to_end() {
+        let mut window = upgrading();
+        window.quit();
+        assert_eq!(window.stop_and_quit(), Quit::AfterRun { stop: true });
+        assert!(!window.cancel_quit(), "the question went");
+        assert_eq!(window.quit(), QuitAsked::Wait);
+        assert_eq!(window.should_terminate(), QuitAsked::Wait);
+        assert!(window.take_reply(), "AppKit waits");
+        let mut window = upgrading();
+        window.should_terminate();
+        assert_eq!(window.stop_and_quit(), Quit::AfterRun { stop: true });
+        assert!(!window.cancel_quit(), "the question went");
+        window.ran(&upgrade_ran(Ended::Stopped));
+        assert!(window.quitting());
+        assert!(window.take_reply(), "AppKit gets yes as the app quits");
+    }
+
+    #[test]
+    fn a_run_that_ends_while_the_question_shows_quits() {
+        let mut window = upgrading();
+        window.should_terminate();
+        assert_eq!(window.ran(&upgrade_ran(Ended::Finished)), None);
+        assert!(window.quitting());
+        assert!(!window.cancel_quit(), "the question went with the run");
+        assert!(window.take_reply(), "AppKit gets yes as the app quits");
+        let mut window = upgrading();
+        window.quit();
+        window.ran(&upgrade_ran(Ended::Finished));
+        assert!(window.quitting());
+        assert!(!window.take_reply(), "AppKit asked nothing");
+        let mut window = upgrading();
+        window.quit();
+        window.cancel_quit();
+        window.ran(&upgrade_ran(Ended::Finished));
+        assert!(!window.quitting(), "the question was answered: Cancel");
+        let mut window = asked_to_install(&[formula("go")], Ok(vec![]));
+        let request = window.confirm().expect("the box was showing");
+        assert_eq!(
+            window.should_terminate(),
+            QuitAsked::Ask("Stop the install and quit?".to_owned())
+        );
+        let ran = Ran {
+            request,
+            runs: vec![(Kind::Formula, Ended::Finished)],
+        };
+        assert_eq!(window.ran(&ran), None, "no search as the app quits");
         assert!(window.quitting());
     }
 

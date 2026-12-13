@@ -31,9 +31,13 @@ use crate::request::{self, Plan, Ran};
 use crate::schedule::Trigger;
 use crate::search::Search;
 use crate::status::Status;
+use crate::sys::{self, Signal};
 use crate::watch::Follower;
 use crate::worker::{self, Input, Observer, Outcome, Settings, Worker};
-use dispatch2::DispatchQueue;
+use dispatch2::{
+    _dispatch_source_type_signal, DispatchObject as _, DispatchQueue, DispatchRetained,
+    DispatchSource,
+};
 use notifications::Notifier;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -44,6 +48,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo, NSString};
 use std::cell::OnceCell;
+use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -59,6 +64,9 @@ struct Ui {
     /// The app's delegate, which AppKit holds weakly.
     #[allow(dead_code, reason = "kept alive here, never read")]
     delegate: Retained<delegate::Delegate>,
+    /// The dispatch source that hears SIGTERM, if it is caught.
+    #[allow(dead_code, reason = "kept alive here, never read")]
+    sigterm: Option<DispatchRetained<DispatchSource>>,
     time: LocalTime,
     /// Where the app writes its log, which decides whether the menu has
     /// Open Log.
@@ -220,6 +228,44 @@ impl Observer for AppObserver {
     }
 }
 
+/// Takes SIGTERM, as `kill` and Quit in Activity Monitor send it, as the
+/// menu's Quit from here on: each runs [`window::Packages::quit`] on the
+/// main queue, which the app first serves once it runs, with its AppKit
+/// objects made. Returns the dispatch source that hears SIGTERM, which must
+/// be kept. If SIGTERM cannot be caught, the log says so, and it ends the
+/// app at once, unasked.
+fn quit_on_sigterm() -> Option<DispatchRetained<DispatchSource>> {
+    if let Err(error) = sys::catch_term() {
+        log(&format!(
+            "SIGTERM ends the app unasked: it cannot be caught: {error}"
+        ));
+        return None;
+    }
+    let term = usize::try_from(Signal::Term.number()).expect("a signal's number is positive");
+    // SAFETY: a signal source, as the type says, takes a signal's number for
+    // its handle and 0 for its mask; the main queue lives as long as the app.
+    let source = unsafe {
+        DispatchSource::new(
+            (&raw const _dispatch_source_type_signal).cast_mut(),
+            term,
+            0,
+            Some(DispatchQueue::main()),
+        )
+    };
+    source.set_event_handler_f(on_sigterm);
+    source.activate();
+    Some(source)
+}
+
+/// SIGTERM came: the menu's Quit.
+extern "C" fn on_sigterm(_context: *mut c_void) {
+    UI.with(|ui| {
+        if let Some(ui) = ui.get() {
+            ui.packages.quit();
+        }
+    });
+}
+
 /// Runs the menu bar app, with no Dock icon, until a quit ends the process.
 /// `log_path` is the log file's path when stderr is on it, as
 /// [`log_file::start`] returns it: the menu then has Open Log, which opens
@@ -252,6 +298,8 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         follower: Follower::new(inputs.clone()),
         notifier,
     };
+    // From before the worker's first check, SIGTERM is a quit.
+    let sigterm = quit_on_sigterm();
     // Settings… opens the config the worker reads.
     let config_file = settings.config_file.clone();
     let worker = Worker::spawn(settings, receiver, observer);
@@ -298,6 +346,7 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         target,
         packages,
         delegate,
+        sigterm,
         time: LocalTime::new(),
         log: logs_to,
     };

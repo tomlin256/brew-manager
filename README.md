@@ -17,7 +17,7 @@ Below the header come the time of the last good check ("Upgrading…" while an u
 
 The window has two tabs, chosen by the control along its top: Upgrade (Upgrade Homebrew Packages) and Install (Install Homebrew Packages). They share one confirmation and one run's output, so one upgrade or install runs at a time, and the window switches tabs only while it shows a tab's list: not while it asks Homebrew, with the confirmation up, or during a run. Done after a run goes back to the tab it came from.
 
-Closing the window hides it, and an upgrade or install carries on; Upgrade… or Install… shows it again. A quit during an upgrade or install, from the menu or from macOS, asks first, in the window, which comes to the front. Stop and Quit stops the run and quits once Homebrew has ended, and a logout, restart or shutdown then goes on. Cancel keeps the run going, and macOS cancels the logout, restart or shutdown. A run that ends before you answer quits the app, as Stop and Quit would have. While the window is in front, ⌘W closes it, ⌘Q quits, and its search field takes ⌘X, ⌘C, ⌘V, ⌘A, ⌘Z and ⇧⌘Z.
+Closing the window hides it, and an upgrade or install carries on; Upgrade… or Install… shows it again. A quit during an upgrade or install, from the menu, from macOS or from `kill`, asks first, in the window, which comes to the front. Stop and Quit stops the run and quits once Homebrew has ended, and a logout, restart or shutdown then goes on. Cancel keeps the run going, and macOS cancels the logout, restart or shutdown. A run that ends before you answer quits the app, as Stop and Quit would have. Force Quit and `kill -9` end the app unasked, cutting a run short. While the window is in front, ⌘W closes it, ⌘Q quits, and its search field takes ⌘X, ⌘C, ⌘V, ⌘A, ⌘Z and ⇧⌘Z.
 
 ## Upgrading
 
@@ -85,9 +85,9 @@ Needs, besides, the Xcode Command Line Tools and [rustup](https://rustup.rs): `r
 cargo xtask install
 ```
 
-This builds the release binary, bundles it with its sudo helper as `Brew Manager.app`, signed ad hoc, copies that to `~/Applications`, and loads a LaunchAgent (`~/Library/LaunchAgents/io.github.tomlin256.brew-manager.plist`) that starts the app now and at each login, with no Dock icon. macOS shows a one-time "Background Items Added" notice. launchd restarts the app after a crash. Running `cargo xtask install` again replaces the app and restarts it.
+This builds the release binary, bundles it with its sudo helper as `Brew Manager.app`, signed ad hoc, copies that to `~/Applications`, and loads a LaunchAgent (`~/Library/LaunchAgents/io.github.tomlin256.brew-manager.plist`) that starts the app now and at each login, with no Dock icon. macOS shows a one-time "Background Items Added" notice. launchd restarts the app after a crash. Running `cargo xtask install` again replaces the app and restarts it. It, and `cargo xtask uninstall`, stop the app with `launchctl bootout`: during an upgrade or install the app asks first, as for Quit, but launchd ends it 5 s later, cutting the run short.
 
-After Quit the app stays quit until your next login. To start it again:
+After a quit, from the menu, from Activity Monitor or from `kill`, the app stays quit until your next login. To start it again:
 
 ```sh
 launchctl kickstart gui/$(id -u)/io.github.tomlin256.brew-manager

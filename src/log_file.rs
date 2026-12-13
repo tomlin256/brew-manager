@@ -16,7 +16,11 @@
 //! `start` records the file's path, and [`write`] then makes the log again
 //! before a line if it was removed, moved or replaced while the app ran, as
 //! [`show`] does before Open Log opens it. Run from a terminal or with
-//! stderr on a pipe, the app logs there, and nothing is recorded.
+//! stderr on a pipe, the app logs there, and no path is recorded.
+//!
+//! Once `start` has run, a line that cannot be written, as on a full disk,
+//! is dropped, and the thread that wrote it goes on. Before it, as in tests,
+//! a line is printed with `eprintln!`, which test harnesses capture.
 
 use crate::sys;
 use crate::worker::utc;
@@ -34,8 +38,9 @@ pub const LOG: &str = "Library/Logs/brew-manager.log";
 /// What the first line of a log made again says, after its time stamp.
 pub const MADE_AGAIN: &str = "log file made again: the one before was removed or moved";
 
-/// The log file's path, once [`start`] has found stderr on it.
-static RECORDED: OnceLock<PathBuf> = OnceLock::new();
+/// What [`start`] found, once it has run: the log file's path when stderr
+/// is on that file, else `None`.
+static STARTED: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// The log file under `home`.
 pub fn path(home: &Path) -> PathBuf {
@@ -83,21 +88,25 @@ pub fn redirect_if_null(home: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Readies the app's log, once, at its start: sends stderr to the log file
-/// under `home` if it is the null device (see [`redirect_if_null`]), then,
-/// if stderr is the file at that path, records the path, so that [`write`]
-/// keeps the log there, and returns it. Otherwise, as when stderr is a
-/// terminal or a pipe, or the log could not be opened, it records nothing
-/// and returns `None`; so does a second call.
-pub fn start(home: &Path) -> Option<PathBuf> {
-    // A failure leaves stderr where it was, which the check below then finds
-    // is not the log file.
-    let _ = redirect_if_null(home);
-    let path = path(home);
-    if !is_file_at(&io::stderr(), &path).unwrap_or(false) {
-        return None;
-    }
-    RECORDED.set(path.clone()).ok().map(|()| path)
+/// Readies the app's log, once, at its start. With `home`, the home folder,
+/// it sends stderr to the log file under `home` if it is the null device
+/// (see [`redirect_if_null`]), then, if stderr is the file at that path,
+/// records the path, so that [`write`] keeps the log there, and returns it.
+/// Otherwise, as when stderr is a terminal or a pipe, the log could not be
+/// opened, or there is no `home`, it records that stderr is elsewhere and
+/// returns `None`. Either way, from then on [`write`] drops a line it cannot
+/// write. A second call records nothing more and returns `None`.
+pub fn start(home: Option<&Path>) -> Option<PathBuf> {
+    let found = home.and_then(|home| {
+        // A failure leaves stderr where it was, which the check below then
+        // finds is not the log file.
+        let _ = redirect_if_null(home);
+        let path = path(home);
+        is_file_at(&io::stderr(), &path)
+            .unwrap_or(false)
+            .then_some(path)
+    });
+    STARTED.set(found.clone()).ok().and(found)
 }
 
 /// Points `stderr` at a log file at `path` again unless it is still open on
@@ -136,23 +145,40 @@ pub fn show(
     }
 }
 
-/// Writes `line`, and a newline, to the log, as `eprintln!` does, which test
-/// harnesses capture. Once [`start`] has recorded the log file's path, it
-/// first makes the log again there if it was removed, moved or replaced (see
-/// [`reopen_if_moved`]); if it cannot, the line goes where stderr is. It
-/// holds stderr's lock throughout, so no other thread's line comes between
-/// the two, and no two threads make the log again at once.
+/// Writes `line`, and a newline, to the log on stderr. Before [`start`] has
+/// run, as in tests, it prints them with `eprintln!`, which test harnesses
+/// capture. After it, it first makes the log again at the path `start`
+/// recorded, if it recorded one, when the log there was removed, moved or
+/// replaced (see [`reopen_if_moved`]); if it cannot, the line goes where
+/// stderr is. Then it writes the line and its newline in one write (see
+/// [`write_line`]), and drops the line if that fails, as on a full disk, so
+/// the thread that logged goes on. It holds stderr's lock throughout, so no
+/// other thread's line comes between, and no two threads make the log again
+/// at once.
 #[allow(clippy::print_stderr, reason = "the one place that prints a log line")]
 pub fn write(line: &str) {
     let stderr = io::stderr();
-    let _locked = stderr.lock();
-    if let Some(path) = RECORDED.get() {
-        // The log is where a failure would be reported, so a log that cannot
-        // be made again leaves the line to go where stderr is; Open Log says
-        // why.
+    let mut locked = stderr.lock();
+    let Some(recorded) = STARTED.get() else {
+        eprintln!("{line}");
+        return;
+    };
+    // The log is where a failure would be reported. A log that cannot be
+    // made again leaves the line to go where stderr is, and Open Log says
+    // why; a line that cannot be written is dropped.
+    if let Some(path) = recorded {
         let _ = reopen_if_moved(&stderr, path, SystemTime::now());
     }
-    eprintln!("{line}");
+    let _ = write_line(&mut locked, line);
+}
+
+/// Writes `line` and its newline to `out` as one buffer, so that stderr,
+/// which is unbuffered, gets them in one write, where `eprintln!` makes two.
+fn write_line(out: &mut impl io::Write, line: &str) -> io::Result<()> {
+    let mut bytes = Vec::with_capacity(line.len() + 1);
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    out.write_all(&bytes)
 }
 
 #[cfg(test)]
@@ -420,6 +446,52 @@ mod tests {
         let expected = format!("{}: Is a directory (os error 21)", logged.log.display());
         assert_eq!(shown, Err(expected));
         assert!(!opened, "the opener ran");
+    }
+
+    /// A stand-in for stderr that records each write it takes, after failing
+    /// the first `failures` with `StorageFull` and taking nothing, as a write
+    /// to a full disk does.
+    #[derive(Default)]
+    struct Recording {
+        failures: usize,
+        writes: Vec<Vec<u8>>,
+    }
+
+    impl io::Write for Recording {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.failures > 0 {
+                self.failures -= 1;
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.writes.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_and_its_newline_go_in_one_write() {
+        let mut out = Recording::default();
+        write_line(&mut out, "2026-12-09T10:00:00Z check (Start): up to date").expect("written");
+        assert_eq!(
+            out.writes,
+            [b"2026-12-09T10:00:00Z check (Start): up to date\n"]
+        );
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_written_is_the_error_and_the_next_goes_whole() {
+        let mut out = Recording {
+            failures: 1,
+            ..Recording::default()
+        };
+        let error = write_line(&mut out, "one").expect_err("the disk is full");
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+        write_line(&mut out, "two").expect("written");
+        assert_eq!(out.writes, [b"two\n"]);
     }
 
     #[test]

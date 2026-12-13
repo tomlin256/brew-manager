@@ -164,6 +164,47 @@ fn check_once_with_a_bad_config_exits_1_naming_the_key() {
     }
 }
 
+/// The app as the bare binary.
+fn app() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_brew-manager"))
+}
+
+/// The app as the bare binary, run by `/bin/sh` under a file size limit of 0
+/// with SIGXFSZ ignored, so each write to a file fails with EFBIG and writes
+/// nothing, as a write to a full disk does.
+fn app_with_no_room() -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_brew-manager"));
+    command
+}
+
+/// `command`, which runs the app, with its config file in `dir`, the
+/// stand-in brew with the stand-in's settings in `env`, `home` as HOME, or
+/// none, and stdout on the null device.
+fn as_tested(
+    mut command: Command,
+    dir: &std::path::Path,
+    home: Option<&std::path::Path>,
+    env: &[(&str, std::ffi::OsString)],
+) -> Command {
+    command
+        .arg("--config")
+        .arg(dir.join("config.toml"))
+        .arg("--brew")
+        .arg(fixtures().join("fake-brew"))
+        .envs([json("outdated-pinned.json")])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdout(Stdio::null());
+    match home {
+        Some(home) => command.env("HOME", home),
+        None => command.env_remove("HOME"),
+    };
+    command
+}
+
 /// The app as the bare binary, with `home` as HOME, stderr to `stderr`, and
 /// the stand-in's settings in `env`.
 fn bare_app(
@@ -171,15 +212,7 @@ fn bare_app(
     stderr: Stdio,
     env: &[(&str, std::ffi::OsString)],
 ) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_brew-manager"))
-        .arg("--config")
-        .arg(home.join("config.toml"))
-        .arg("--brew")
-        .arg(fixtures().join("fake-brew"))
-        .envs([json("outdated-pinned.json")])
-        .envs(env.iter().map(|(key, value)| (key, value)))
-        .env("HOME", home)
-        .stdout(Stdio::null())
+    as_tested(app(), home, Some(home), env)
         .stderr(stderr)
         .spawn()
         .expect("brew-manager starts")
@@ -278,6 +311,17 @@ impl Drop for Running {
     }
 }
 
+/// The pid of the stand-in brew, as it writes it to the FIFO at `pids` once
+/// a check waits in it (`FAKE_BREW_BLOCK`).
+fn stand_in_pid(pids: &std::path::Path) -> u32 {
+    let written = std::fs::read_to_string(pids).expect("read the stand-in's pids");
+    written
+        .split_whitespace()
+        .next()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("the stand-in wrote {written:?}"))
+}
+
 /// The app started as Finder starts it keeps its log at the log file's path:
 /// when the log is replaced while the first check waits in the stand-in
 /// brew, the check's line goes to a log made again at the path, after a line
@@ -305,12 +349,7 @@ fn a_log_replaced_while_the_app_runs_is_made_again() {
     // of its fails. Opening the first waits until the app opens it to write.
     let mut before = BufReader::new(File::open(&log).expect("open the first log")).lines();
     assert_notifications_off(first_line_of_note(before.by_ref()));
-    let written = std::fs::read_to_string(&pids).expect("read the stand-in's pids");
-    let brew: u32 = written
-        .split_whitespace()
-        .next()
-        .and_then(|pid| pid.parse().ok())
-        .unwrap_or_else(|| panic!("the stand-in wrote {written:?}"));
+    let brew = stand_in_pid(&pids);
     std::fs::remove_file(&log).expect("the first log is removed");
     mkfifo(&log);
     // Opened without waiting for a writer, so the app's opening it to write
@@ -335,4 +374,103 @@ fn a_log_replaced_while_the_app_runs_is_made_again() {
     let checked = first_line_of_note(after.by_ref()).expect("the check's line");
     assert!(checked.contains(" check (Start): failed: "), "{checked}");
     drop(app);
+}
+
+/// The writing end of a pipe whose reading end is closed, so each write to it
+/// fails with EPIPE, as when a terminal's `| head -1` has exited. The pipe is
+/// a FIFO at `path`: each end is opened with close-on-exec set, so no process
+/// another test starts meanwhile holds the reading end open.
+fn pipe_nothing_reads(path: &std::path::Path) -> std::fs::File {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    mkfifo(path);
+    // Opened without waiting for a writer, so the writing end opens at once.
+    let reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("open the FIFO to read");
+    let writer = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open the FIFO to write");
+    drop(reader);
+    writer
+}
+
+/// Takes `app`, which can write none of its log lines, through two checks,
+/// each waiting in the stand-in brew, which writes its pids to the FIFO at
+/// `pids` once it does, then stops it. The main thread logs at start that
+/// notifications and sudo prompts are off, before the first check starts.
+/// A config that changes the interval is written while that check waits,
+/// and the stand-in interrupted: the check fails, and logs its line. The
+/// worker, past that line, finds the config changed and starts a check of
+/// its own, which waits in the stand-in too.
+fn checks_go_on_past_lines_not_written(
+    app: Running,
+    dir: &std::path::Path,
+    pids: &std::path::Path,
+) {
+    use brew_manager::sys::{self, Signal};
+    let first = stand_in_pid(pids);
+    std::fs::write(dir.join("config.toml"), "check_interval_hours = 3\n")
+        .expect("write the config");
+    sys::kill_group(first, Signal::Int).expect("the first check's stand-in is interrupted");
+    let second = stand_in_pid(pids);
+    // SIGTERM to its group ends the stand-in and its child at once, so
+    // neither outlives the app.
+    sys::kill_group(second, Signal::Term).expect("the second check's stand-in is stopped");
+    drop(app);
+}
+
+/// The app, with stderr on a pipe nothing reads, and HOME set if `home`
+/// says so, through [`checks_go_on_past_lines_not_written`].
+fn logging_to_a_pipe_nothing_reads(home: bool) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pids = dir.path().join("pids");
+    mkfifo(&pids);
+    let stderr = pipe_nothing_reads(&dir.path().join("stderr"));
+    let env = [("FAKE_BREW_BLOCK", pids.clone().into_os_string())];
+    let app = Running(
+        as_tested(app(), dir.path(), home.then_some(dir.path()), &env)
+            .stderr(stderr)
+            .spawn()
+            .expect("brew-manager starts"),
+    );
+    checks_go_on_past_lines_not_written(app, dir.path(), &pids);
+}
+
+/// The app with stderr on a pipe nothing reads, and HOME set: each line it
+/// logs fails with EPIPE, and is dropped, and the app goes on.
+#[test]
+fn a_log_line_that_cannot_be_written_is_dropped_and_the_app_goes_on() {
+    logging_to_a_pipe_nothing_reads(true);
+}
+
+/// As above, with HOME unset.
+#[test]
+fn a_log_line_that_cannot_be_written_is_dropped_with_home_unset_too() {
+    logging_to_a_pipe_nothing_reads(false);
+}
+
+/// The app started as Finder starts it, with stderr on the null device, logs
+/// to its file under HOME, which takes none of its lines under a file size
+/// limit of 0, as a full disk takes none: each line is dropped, and the app
+/// goes on.
+#[test]
+fn a_line_the_log_file_cannot_take_is_dropped_and_the_app_goes_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pids = dir.path().join("pids");
+    mkfifo(&pids);
+    let env = [("FAKE_BREW_BLOCK", pids.clone().into_os_string())];
+    let app = Running(
+        as_tested(app_with_no_room(), dir.path(), Some(dir.path()), &env)
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("brew-manager starts"),
+    );
+    checks_go_on_past_lines_not_written(app, dir.path(), &pids);
+    let log = brew_manager::log_file::path(dir.path());
+    let written = std::fs::read_to_string(&log).expect("the app made its log");
+    assert_eq!(written, "", "{} took a line", log.display());
 }

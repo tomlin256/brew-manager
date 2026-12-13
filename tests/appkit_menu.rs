@@ -83,6 +83,7 @@ fn target(mtm: MainThreadMarker) -> Retained<Target> {
         Canceller::default(),
         Display::Hold,
         || {},
+        |_| panic!("the menu answered AppKit"),
     );
     Target::new(mtm, inputs, packages, || {}, || {})
 }
@@ -106,6 +107,7 @@ impl Counted {
             Canceller::default(),
             Display::Hold,
             || panic!("the menu quit the app"),
+            |_| panic!("the menu answered AppKit"),
         );
         let logs = Rc::new(Cell::new(0));
         let settings = Rc::new(Cell::new(0));
@@ -268,6 +270,7 @@ fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
         Canceller::default(),
         Display::Hold,
         move || counted.set(counted.get() + 1),
+        |_| panic!("the menu answered AppKit"),
     );
     let target = Target::new(mtm, inputs, packages, || {}, || {});
     let menu = NSMenu::new(mtm);
@@ -293,6 +296,7 @@ fn install_and_upgrade_open_the_window_on_their_tabs(mtm: MainThreadMarker) {
         Canceller::default(),
         Display::Hold,
         || panic!("the menu quit the app"),
+        |_| panic!("the menu answered AppKit"),
     );
     let target = Target::new(mtm, inputs, packages.clone(), || {}, || {});
     let menu = NSMenu::new(mtm);
@@ -504,6 +508,7 @@ fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
         Canceller::default(),
         Display::Hold,
         move || counted.set(counted.get() + 1),
+        |_| panic!("the menu answered AppKit"),
     );
     let target = Target::new(mtm, inputs, packages, || {}, || {});
     let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);

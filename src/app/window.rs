@@ -8,18 +8,20 @@
 // =============================================================================
 
 //! The packages window: AppKit's drawing of the [`Window`] model, and what
-//! its controls, the worker's answers and Quit do to it. A segmented control
-//! along its top chooses the tab. The Upgrade tab's tree is an
-//! `NSOutlineView` whose items stand for positions in the model's tree; the
-//! Install tab has a search field, and an `NSOutlineView` of what the search
-//! found. A run's output is an `NSTextView`, and the chicken box and the
-//! question Quit asks during a run are `NSAlert` sheets.
+//! its controls, the worker's answers and a quit do to it, whether Quit was
+//! chosen or AppKit asks before it ends the app. A segmented control along
+//! its top chooses the tab. The Upgrade tab's tree is an `NSOutlineView`
+//! whose items stand for positions in the model's tree; the Install tab has
+//! a search field, and an `NSOutlineView` of what the search found. A run's
+//! output is an `NSTextView`, and the chicken box and the question a quit
+//! asks during a run are `NSAlert` sheets.
 
 use crate::request::{Plan, Ran};
 use crate::search::Search;
 use crate::status::Status;
 use crate::window_model::{
-    Button, Confirmation, Found, Node, Phase, QUIT_INFORMATIVE, QUIT_YES, Quit, Tab, Tick, Window,
+    Button, Confirmation, Found, Node, Phase, QUIT_INFORMATIVE, QUIT_YES, Quit, QuitAsked, Tab,
+    Tick, Window,
 };
 use crate::worker::{Canceller, Input, Stopper};
 use block2::RcBlock;
@@ -27,13 +29,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType,
-    NSButton, NSColor, NSControl, NSControlSize, NSControlStateValue, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontAttributeName,
-    NSFontWeightRegular, NSForegroundColorAttributeName, NSLineBreakMode, NSModalResponse,
-    NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSResponder, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplicationTerminateReply,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSButton, NSColor, NSControl,
+    NSControlSize, NSControlStateValue, NSControlStateValueOff, NSControlStateValueOn,
+    NSControlTextEditingDelegate, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSForegroundColorAttributeName, NSLineBreakMode, NSModalResponse, NSOutlineView,
+    NSOutlineViewDataSource, NSOutlineViewDelegate, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSResponder, NSScrollView, NSSearchField, NSSegmentSwitchTracking, NSSegmentedControl,
+    NSStackView, NSStackViewGravity, NSTableColumn, NSTextField, NSTextView,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -391,6 +394,8 @@ struct Inner {
     sheet: RefCell<Option<Retained<NSAlert>>>,
     /// Ends the app.
     quit: Box<dyn Fn()>,
+    /// Answers AppKit, which waits to hear whether it may end the app.
+    reply: Box<dyn Fn(bool)>,
     /// When the list shown was checked.
     listed: Cell<Option<SystemTime>>,
 }
@@ -398,15 +403,20 @@ struct Inner {
 impl Packages {
     /// The window, hidden, on its Upgrade tab with no list. Return in the
     /// search field sends `inputs` the search, Upgrade… and Install… the
-    /// plan, and the chicken box's yes the run; Quit cancels the running
-    /// check, search or plan through `canceller` and calls `quit`, or asks
-    /// first while an upgrade or install runs.
+    /// plan, and the chicken box's yes the run. Quit, and AppKit's question
+    /// before it ends the app, ask first while an upgrade or install runs
+    /// (see [`Self::quit`] and [`Self::should_terminate`]). As the app ends,
+    /// the running check, search or plan is cancelled through `canceller`;
+    /// then `reply` answers AppKit yes if it waits, and otherwise `quit` ends
+    /// the app. `reply` also answers AppKit no when the question's answer is
+    /// Cancel.
     pub fn new(
         mtm: MainThreadMarker,
         inputs: Sender<Input>,
         canceller: Canceller,
         display: Display,
         quit: impl Fn() + 'static,
+        reply: impl Fn(bool) + 'static,
     ) -> Self {
         let inner = Rc::new_cyclic(|weak| {
             let target = Target::new(mtm, weak.clone());
@@ -423,6 +433,7 @@ impl Packages {
                 display,
                 sheet: RefCell::new(None),
                 quit: Box::new(quit),
+                reply: Box::new(reply),
                 listed: Cell::new(None),
             }
         });
@@ -527,7 +538,8 @@ impl Packages {
 
     /// The run ended. After an install the worker is sent the Install tab's
     /// text again, so its list shows what is now installed. If Stop and
-    /// Quit was chosen, the app quits.
+    /// Quit was chosen, or the question about Quit still shows, the app
+    /// quits, and the question goes, answered by the run's end.
     pub fn ran(&self, ran: &Ran) {
         let inner = &self.0;
         let again = inner.model.borrow_mut().ran(ran);
@@ -536,30 +548,64 @@ impl Packages {
             let _ = inner.inputs.send(Input::Search(query));
         }
         inner.stopper.replace(None);
-        inner.render();
         let quitting = inner.model.borrow().quitting();
+        // During a run, the only alert is the question about Quit. Its
+        // handler then hears Cancel, which finds no question to answer.
+        if quitting
+            && let Some(alert) = inner.sheet.take()
+            && inner.display == Display::Show
+        {
+            inner
+                .views
+                .window
+                .endSheet_returnCode(&alert.window(), NSAlertSecondButtonReturn);
+        }
+        inner.render();
         if quitting {
-            inner.canceller.cancel();
-            (inner.quit)();
+            self.end();
         }
     }
 
-    /// Quit was chosen: the app quits at once, cancelling a running check,
-    /// search or plan, unless an upgrade or install runs, when it asks
-    /// first.
+    /// Quit was chosen, in the status menu or with ⌘Q: the app quits at
+    /// once, cancelling a running check, search or plan, unless an upgrade
+    /// or install runs. Then it asks first; if the question shows already,
+    /// or Stop and Quit was chosen, the window comes to the front, and the
+    /// app quits once the run has ended.
     pub fn quit(&self) {
-        let inner = &self.0;
-        let question = inner.model.borrow().quit_question();
-        let Some(question) = question else {
-            inner.canceller.cancel();
-            (inner.quit)();
-            return;
-        };
-        if inner.sheet.borrow().is_some() {
-            self.show();
-            return;
+        let asked = self.0.model.borrow_mut().quit();
+        match asked {
+            QuitAsked::Now => self.end(),
+            QuitAsked::Ask(question) => self.ask_quit(&question),
+            QuitAsked::Wait => self.show(),
         }
-        let alert = quit_box(&question, inner.mtm);
+    }
+
+    /// AppKit asks whether it may end the app, as on a logout, a restart or
+    /// Quit in Activity Monitor. With no upgrade or install running it may,
+    /// now, and the running check, search or plan is cancelled. While one
+    /// runs, the window asks first, as for Quit, unless the question shows
+    /// already or Stop and Quit was chosen, when it comes to the front; and
+    /// AppKit waits. Cancel answers it no; once the run has ended, after
+    /// Stop and Quit or with the question unanswered, it gets yes.
+    pub fn should_terminate(&self) -> NSApplicationTerminateReply {
+        let inner = &self.0;
+        let asked = inner.model.borrow_mut().should_terminate();
+        match asked {
+            QuitAsked::Now => {
+                inner.canceller.cancel();
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            QuitAsked::Ask(question) => self.ask_quit(&question),
+            QuitAsked::Wait => self.show(),
+        }
+        NSApplicationTerminateReply::TerminateLater
+    }
+
+    /// Asks `question`, the question about Quit, which
+    /// [`Self::answer_quit`] hears the answer to.
+    fn ask_quit(&self, question: &str) {
+        let inner = &self.0;
+        let alert = quit_box(question, inner.mtm);
         let packages = Rc::downgrade(inner);
         self.present(alert, move |response| {
             if let Some(inner) = packages.upgrade() {
@@ -568,20 +614,23 @@ impl Packages {
         });
     }
 
-    /// The answer to Quit's question: Stop and Quit stops the run and quits
-    /// once it has ended, cancelling any check it waits behind.
+    /// The answer to the question about Quit. Stop and Quit stops the run
+    /// and quits once it has ended, cancelling any check it waits behind.
+    /// Cancel lets the run go on, and answers AppKit no if it waits; with no
+    /// question showing, as after the run's end, Cancel does nothing.
     pub fn answer_quit(&self, stop_and_quit: bool) {
         let inner = &self.0;
         inner.sheet.replace(None);
         if !stop_and_quit {
+            let waits = inner.model.borrow_mut().cancel_quit();
+            if waits {
+                (inner.reply)(false);
+            }
             return;
         }
         let quit = inner.model.borrow_mut().stop_and_quit();
         match quit {
-            Quit::Now => {
-                inner.canceller.cancel();
-                (inner.quit)();
-            }
+            Quit::Now => self.end(),
             Quit::AfterRun { stop } => {
                 if stop && let Some(stopper) = inner.stopper.borrow().as_ref() {
                     stopper.stop();
@@ -589,6 +638,21 @@ impl Packages {
                 inner.canceller.cancel();
                 inner.render();
             }
+        }
+    }
+
+    /// The app ends: the running check, search or plan is cancelled; then
+    /// AppKit, if it waits to hear whether it may end the app, is answered
+    /// yes, and otherwise `quit` ends it. While AppKit waits, nothing may
+    /// call `terminate:`, which would end the app at once, unasked.
+    fn end(&self) {
+        let inner = &self.0;
+        inner.canceller.cancel();
+        let waits = inner.model.borrow_mut().take_reply();
+        if waits {
+            (inner.reply)(true);
+        } else {
+            (inner.quit)();
         }
     }
 

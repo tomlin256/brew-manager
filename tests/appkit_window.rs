@@ -9,42 +9,50 @@
 
 //! The packages window drawn from its model in real AppKit objects, driven
 //! through its controls and the worker's answers. It holds back: it never
-//! comes to the front, its alerts are held, not shown, and its quit is
-//! counted. AppKit wants the main thread, so this test has no harness:
-//! `main` runs each test in turn and a failure panics, failing the run.
+//! comes to the front, its alerts are held, not shown, its quit is counted,
+//! and its answers to AppKit are recorded. AppKit wants the main thread, so
+//! this test has no harness: `main` runs each test in turn and a failure
+//! panics, failing the run.
 
+use brew_manager::app::delegate::Delegate;
 use brew_manager::app::window::{self, Display, Packages};
-use brew_manager::brew::{Kind, Package};
+use brew_manager::brew::{Kind, Package, Timeouts};
 use brew_manager::relations::{self, Key};
 use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
+use brew_manager::schedule::Trigger;
 use brew_manager::search::{self, Listed, Query, Results, Search};
 use brew_manager::status::{GoodCheck, Status};
 use brew_manager::window_model::{Button, Confirmation, OUTPUT_LINES, Phase, Tab};
-use brew_manager::worker::{Canceller, Input, Stopper};
+use brew_manager::worker::{Canceller, Clock, Input, Observer, Outcome, Settings, Stopper, Worker};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSButton, NSControlStateValueOn, NSLineBreakMode, NSScrollView, NSTextField,
-    NSTextView, NSView,
+    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSButton,
+    NSControlStateValueOn, NSLineBreakMode, NSScrollView, NSTextField, NSTextView, NSView,
 };
 use objc2_foundation::{NSInteger, NSRect, NSString};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime};
 
 /// A window whose alerts are held, the receiver of what it sends the
-/// worker, and how many times it quit the app.
+/// worker, how many times it quit the app, and each answer it gave AppKit.
 struct Fixture {
     packages: Packages,
     inputs: Receiver<Input>,
     quits: Rc<Cell<u32>>,
+    replies: Rc<RefCell<Vec<bool>>>,
 }
 
 fn fixture(mtm: MainThreadMarker) -> Fixture {
     let (sender, inputs) = mpsc::channel();
     let quits = Rc::new(Cell::new(0));
     let counted = Rc::clone(&quits);
+    let replies = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&replies);
     let packages = Packages::new(
         mtm,
         sender,
@@ -53,11 +61,13 @@ fn fixture(mtm: MainThreadMarker) -> Fixture {
         move || {
             counted.set(counted.get() + 1);
         },
+        move |quit| recorded.borrow_mut().push(quit),
     );
     Fixture {
         packages,
         inputs,
         quits,
+        replies,
     }
 }
 
@@ -1344,13 +1354,255 @@ fn quit_asks_during_an_install_and_searches_nothing_after(mtm: MainThreadMarker)
     );
 }
 
+/// Each answer the window gave AppKit, oldest first.
+fn replies(fixture: &Fixture) -> Vec<bool> {
+    fixture.replies.borrow().clone()
+}
+
+/// The alert the window holds, as a pointer, so two can be told apart.
+fn sheet_held(packages: &Packages) -> Option<*const objc2_app_kit::NSAlert> {
+    packages.sheet().map(|alert| Retained::as_ptr(&alert))
+}
+
+const LATER: NSApplicationTerminateReply = NSApplicationTerminateReply::TerminateLater;
+
+fn appkit_ends_the_app_at_once_with_no_run(mtm: MainThreadMarker) {
+    let fixture = fixture(mtm);
+    assert_eq!(
+        fixture.packages.should_terminate(),
+        NSApplicationTerminateReply::TerminateNow
+    );
+    assert_eq!(sheet_message(&fixture.packages), None);
+    assert_eq!(fixture.quits.get(), 0, "AppKit ends the app itself");
+    assert_eq!(replies(&fixture), [false; 0], "and waits for no answer");
+}
+
+fn appkit_asks_during_an_upgrade_and_hears_the_answer(mtm: MainThreadMarker) {
+    let (fixture, request, stopper) = upgrading(mtm);
+    let packages = &fixture.packages;
+    assert_eq!(packages.should_terminate(), LATER);
+    assert_eq!(
+        sheet_message(packages).as_deref(),
+        Some("Stop the upgrade and quit?")
+    );
+    let asked = sheet_held(packages);
+    assert_eq!(packages.should_terminate(), LATER, "asked again");
+    assert_eq!(sheet_held(packages), asked, "the same question");
+    packages.answer_quit(false);
+    assert_eq!(replies(&fixture), [false], "Cancel answers no");
+    assert!(!stopper.stopped(), "and the upgrade goes on");
+    assert_eq!(sheet_message(packages), None);
+    assert_eq!(packages.should_terminate(), LATER);
+    assert_eq!(
+        sheet_message(packages).as_deref(),
+        Some("Stop the upgrade and quit?")
+    );
+    packages.answer_quit(true);
+    assert!(stopper.stopped(), "Stop and Quit stops the upgrade");
+    assert_eq!(replies(&fixture), [false], "and waits for it to end");
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Stopped)],
+    });
+    assert_eq!(replies(&fixture), [false, true], "the end answers yes");
+    assert_eq!(fixture.quits.get(), 0, "AppKit ends the app itself");
+}
+
+fn appkit_asking_after_quit_waits_for_the_run_to_end(mtm: MainThreadMarker) {
+    let (fixture, request, _stopper) = upgrading(mtm);
+    let packages = &fixture.packages;
+    packages.quit();
+    let asked = sheet_held(packages);
+    assert!(asked.is_some(), "Quit asks");
+    assert_eq!(packages.should_terminate(), LATER);
+    assert_eq!(sheet_held(packages), asked, "one question");
+    packages.answer_quit(true);
+    assert_eq!(replies(&fixture), [false; 0]);
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Stopped)],
+    });
+    assert_eq!(replies(&fixture), [true]);
+    assert_eq!(fixture.quits.get(), 0, "AppKit ends the app itself");
+
+    let (fixture, request, _stopper) = upgrading(mtm);
+    let packages = &fixture.packages;
+    packages.quit();
+    packages.answer_quit(true);
+    assert_eq!(packages.should_terminate(), LATER, "after Stop and Quit");
+    assert_eq!(sheet_message(packages), None, "no question");
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Stopped)],
+    });
+    assert_eq!(replies(&fixture), [true]);
+    assert_eq!(fixture.quits.get(), 0);
+}
+
+fn a_run_that_ends_while_the_question_shows_quits_the_app(mtm: MainThreadMarker) {
+    let (fixture, request, stopper) = upgrading(mtm);
+    let packages = &fixture.packages;
+    packages.should_terminate();
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Finished)],
+    });
+    assert_eq!(sheet_message(packages), None, "the question went");
+    assert_eq!(replies(&fixture), [true], "AppKit gets yes");
+    assert_eq!(fixture.quits.get(), 0);
+    assert!(!stopper.stopped(), "nothing was stopped");
+    packages.answer_quit(false);
+    assert_eq!(
+        replies(&fixture),
+        [true],
+        "a Cancel after it answers nothing"
+    );
+
+    let (fixture, request, _stopper) = upgrading(mtm);
+    let packages = &fixture.packages;
+    packages.quit();
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Finished)],
+    });
+    assert_eq!(sheet_message(packages), None, "the question went");
+    assert_eq!(fixture.quits.get(), 1, "the app quits");
+    assert_eq!(replies(&fixture), [false; 0]);
+}
+
+fn appkit_asks_during_an_install_and_searches_nothing_after(mtm: MainThreadMarker) {
+    let (fixture, request, stopper) = installing(mtm);
+    let packages = &fixture.packages;
+    assert_eq!(packages.should_terminate(), LATER);
+    assert_eq!(
+        sheet_message(packages).as_deref(),
+        Some("Stop the install and quit?")
+    );
+    packages.answer_quit(true);
+    assert!(stopper.stopped(), "Stop and Quit stops the install");
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Formula, Ended::Stopped)],
+    });
+    assert_eq!(replies(&fixture), [true]);
+    assert_eq!(fixture.quits.get(), 0);
+    assert!(
+        matches!(fixture.inputs.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "a search was sent as the app quits"
+    );
+}
+
+fn the_delegate_hands_appkits_question_to_the_window(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let fixture = fixture(mtm);
+    let delegate = Delegate::new(mtm, fixture.packages.clone());
+    assert_eq!(
+        delegate.applicationShouldTerminate(&app),
+        NSApplicationTerminateReply::TerminateNow
+    );
+    let (fixture, _request, _stopper) = upgrading(mtm);
+    let delegate = Delegate::new(mtm, fixture.packages.clone());
+    assert_eq!(delegate.applicationShouldTerminate(&app), LATER);
+    assert_eq!(
+        sheet_message(&fixture.packages).as_deref(),
+        Some("Stop the upgrade and quit?")
+    );
+    assert_eq!(replies(&fixture), [false; 0]);
+}
+
+/// Tells the test of each check's end.
+struct ChecksEnded(mpsc::Sender<()>);
+
+impl Observer for ChecksEnded {
+    fn status(&mut self, _status: &Status) {}
+
+    fn checked(&mut self, _trigger: Trigger, _outcome: &Outcome) {
+        // Fails only once the test has stopped listening.
+        let _ = self.0.send(());
+    }
+}
+
+/// A worker whose first check waits in the stand-in brew, a script in `dir`,
+/// until it is cancelled. Returns once the check waits, with the sender of
+/// the worker's inputs and the receiver of each check's end.
+fn checking(dir: &Path) -> (Worker, mpsc::Sender<Input>, Receiver<()>) {
+    let pids = dir.join("pids");
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(&pids)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", pids.display());
+    let brew = dir.join("brew");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-brew");
+    let script = format!(
+        "#!/bin/sh\nFAKE_BREW_BLOCK='{}' exec '{}' \"$@\"\n",
+        pids.display(),
+        fake.display()
+    );
+    std::fs::write(&brew, script).expect("write the stand-in");
+    let made = Command::new("/bin/chmod")
+        .arg("+x")
+        .arg(&brew)
+        .status()
+        .expect("chmod runs");
+    assert!(made.success(), "chmod {}", brew.display());
+    let (inputs, receiver) = mpsc::channel();
+    let (ended, checks) = mpsc::channel();
+    let settings = Settings {
+        config_file: Ok(dir.join("config.toml")),
+        brew_override: Some(brew),
+        timeouts: Timeouts::DEFAULT,
+        clock: Clock::Wall,
+        askpass: None,
+    };
+    let worker = Worker::spawn(settings, receiver, ChecksEnded(ended));
+    // Opening the FIFO waits until the check waits in the stand-in.
+    std::fs::read_to_string(&pids).expect("read the stand-in's pids");
+    (worker, inputs, checks)
+}
+
+/// With no upgrade or install running, Quit and AppKit's question each
+/// cancel the running check: its brew gets SIGTERM, and the check ends. The
+/// worker logs each check's line on stderr, which this test, having no
+/// harness, does not capture.
+fn a_quit_with_no_run_cancels_the_running_check(mtm: MainThreadMarker) {
+    for appkit in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (worker, inputs, checks) = checking(dir.path());
+        let quits = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&quits);
+        let packages = Packages::new(
+            mtm,
+            inputs,
+            worker.canceller(),
+            Display::Hold,
+            move || counted.set(counted.get() + 1),
+            |_| panic!("AppKit waits with no run"),
+        );
+        if appkit {
+            assert_eq!(
+                packages.should_terminate(),
+                NSApplicationTerminateReply::TerminateNow
+            );
+            assert_eq!(quits.get(), 0, "AppKit ends the app itself");
+        } else {
+            packages.quit();
+            assert_eq!(quits.get(), 1);
+        }
+        checks.recv().expect("the check ends, cancelled");
+        // The window holds the last sender of the worker's inputs.
+        drop(packages);
+        worker.join().expect("the worker thread ends cleanly");
+    }
+}
+
 /// A test: its name, and the function that panics if it fails.
 type Test = (&'static str, fn(MainThreadMarker));
 
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 17] = [
+    let tests: [Test; 24] = [
         ("the_tree_follows_the_model", the_tree_follows_the_model),
         (
             "a_tick_box_ticks_its_package_everywhere",
@@ -1412,6 +1664,34 @@ fn main() {
         (
             "quit_asks_during_an_install_and_searches_nothing_after",
             quit_asks_during_an_install_and_searches_nothing_after,
+        ),
+        (
+            "appkit_ends_the_app_at_once_with_no_run",
+            appkit_ends_the_app_at_once_with_no_run,
+        ),
+        (
+            "appkit_asks_during_an_upgrade_and_hears_the_answer",
+            appkit_asks_during_an_upgrade_and_hears_the_answer,
+        ),
+        (
+            "appkit_asking_after_quit_waits_for_the_run_to_end",
+            appkit_asking_after_quit_waits_for_the_run_to_end,
+        ),
+        (
+            "a_run_that_ends_while_the_question_shows_quits_the_app",
+            a_run_that_ends_while_the_question_shows_quits_the_app,
+        ),
+        (
+            "appkit_asks_during_an_install_and_searches_nothing_after",
+            appkit_asks_during_an_install_and_searches_nothing_after,
+        ),
+        (
+            "the_delegate_hands_appkits_question_to_the_window",
+            the_delegate_hands_appkits_question_to_the_window,
+        ),
+        (
+            "a_quit_with_no_run_cancels_the_running_check",
+            a_quit_with_no_run_cancels_the_running_check,
         ),
     ];
     println!("\nrunning {} tests", tests.len());

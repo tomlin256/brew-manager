@@ -18,6 +18,7 @@
 //! window are drawn again, and hands over a search's answer, a plan, a run's
 //! output and its end the same way.
 
+pub mod delegate;
 pub mod menu;
 pub mod notifications;
 pub mod time;
@@ -36,6 +37,7 @@ use dispatch2::DispatchQueue;
 use notifications::Notifier;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSMenu, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength,
@@ -54,6 +56,9 @@ struct Ui {
     menu: Retained<NSMenu>,
     target: Retained<menu::Target>,
     packages: window::Packages,
+    /// The app's delegate, which AppKit holds weakly.
+    #[allow(dead_code, reason = "kept alive here, never read")]
+    delegate: Retained<delegate::Delegate>,
     time: LocalTime,
     /// Where the app writes its log, which decides whether the menu has
     /// Open Log.
@@ -215,7 +220,7 @@ impl Observer for AppObserver {
     }
 }
 
-/// Runs the menu bar app, with no Dock icon, until Quit ends the process.
+/// Runs the menu bar app, with no Dock icon, until a quit ends the process.
 /// `log_path` is the log file's path when stderr is on it, as
 /// [`log_file::start`] returns it: the menu then has Open Log, which opens
 /// it.
@@ -256,7 +261,11 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         worker.canceller(),
         window::Display::Show,
         move || NSApplication::sharedApplication(mtm).terminate(None),
+        move |quit| NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(quit),
     );
+    // AppKit asks the window before it ends the app, whatever asked it to.
+    let delegate = delegate::Delegate::new(mtm, packages.clone());
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     let logs_to = if log_path.is_some() {
         Log::File
     } else {
@@ -288,6 +297,7 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         menu,
         target,
         packages,
+        delegate,
         time: LocalTime::new(),
         log: logs_to,
     };

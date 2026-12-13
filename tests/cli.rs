@@ -474,3 +474,32 @@ fn a_line_the_log_file_cannot_take_is_dropped_and_the_app_goes_on() {
     let written = std::fs::read_to_string(&log).expect("the app made its log");
     assert_eq!(written, "", "{} took a line", log.display());
 }
+
+/// SIGTERM, as `kill` and Quit in Activity Monitor send it, is a quit: with
+/// no upgrade or install running, the app quits at once, cancelling the
+/// check that waits in the stand-in brew, and exits 0, so launchd leaves it
+/// stopped. The stand-in writes its pids to a FIFO once the check waits, so
+/// nothing polls.
+#[test]
+fn sigterm_with_no_run_quits_the_app_and_exits_0() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pids = dir.path().join("pids");
+    mkfifo(&pids);
+    let mut app = Running(bare_app(
+        dir.path(),
+        Stdio::null(),
+        &[("FAKE_BREW_BLOCK", pids.clone().into_os_string())],
+    ));
+    // Opening the FIFO waits until the check waits in the stand-in, by when
+    // the app catches SIGTERM.
+    stand_in_pid(&pids);
+    let sent = Command::new("/bin/kill")
+        .arg("-TERM")
+        .arg(app.0.id().to_string())
+        .status()
+        .expect("kill runs");
+    assert!(sent.success(), "kill: {sent}");
+    let ended = app.0.wait().expect("the app ends");
+    assert_eq!((ended.code(), ended.signal()), (Some(0), None), "{ended}");
+}

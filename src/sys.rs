@@ -10,8 +10,9 @@
 #![allow(unsafe_code)]
 
 //! Safe wrappers over libc calls: `setsid`, `killpg` and `waitid`, which run
-//! brew in a session of its own, and `dup2`, which sends stderr to the log
-//! file. Outside `src/app/`, this is the only module allowed `unsafe`.
+//! brew in a session of its own; `dup2`, which sends stderr to the log file;
+//! and `sigaction`, which keeps SIGTERM from ending the app. Outside
+//! `src/app/`, this is the only module allowed `unsafe`.
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -27,6 +28,17 @@ pub enum Signal {
     Term,
     /// SIGKILL: stops the process.
     Kill,
+}
+
+impl Signal {
+    /// The signal's number, as `kill` and a dispatch source take it.
+    pub fn number(self) -> libc::c_int {
+        match self {
+            Self::Int => libc::SIGINT,
+            Self::Term => libc::SIGTERM,
+            Self::Kill => libc::SIGKILL,
+        }
+    }
 }
 
 /// Has `command` start its process in a session of its own: the leader of a
@@ -58,13 +70,8 @@ pub fn kill_group(pgid: u32, signal: Signal) -> io::Result<()> {
         .ok()
         .filter(|&pgid| pgid > 1)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such process group"))?;
-    let signal = match signal {
-        Signal::Int => libc::SIGINT,
-        Signal::Term => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
     // SAFETY: killpg takes two integers and reads or writes no memory.
-    let rc = unsafe { libc::killpg(pgid, signal) };
+    let rc = unsafe { libc::killpg(pgid, signal.number()) };
     if rc == 0 {
         Ok(())
     } else {
@@ -120,6 +127,31 @@ pub fn redirect(source: &impl AsFd, target: &impl AsFd) -> io::Result<()> {
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
+    }
+}
+
+/// Catches SIGTERM with a handler that does nothing, so that from here on
+/// the signal does not end this process, and a dispatch source for SIGTERM
+/// still hears each one. A program this process starts gets SIGTERM's
+/// default action back at `exec`, as it does for any caught signal, so it
+/// still ends on SIGTERM; an ignored signal (`SIG_IGN`) would stay ignored
+/// there, and brew could not be cancelled.
+pub fn catch_term() -> io::Result<()> {
+    extern "C" fn nothing(_signal: libc::c_int) {}
+    let action = libc::sigaction {
+        sa_sigaction: nothing as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        sa_mask: 0,
+        // A call the handler interrupts goes on, rather than fail with EINTR.
+        sa_flags: libc::SA_RESTART,
+    };
+    // SAFETY: sigaction reads `action`, which outlives the call, and, as the
+    // pointer for the old action is null, writes nothing. The handler does
+    // nothing, which is async-signal-safe.
+    let rc = unsafe { libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 

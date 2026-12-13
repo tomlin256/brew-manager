@@ -2,7 +2,7 @@
 
 Closes [#6](https://github.com/tomlin256/brew-manager/issues/6).
 
-Status: proposed 2026-12-13, awaiting approval.
+Status: approved 2026-12-13 with decisions 1 to 3 as recommended; in progress. Deviations are under Outcome.
 
 ## Goal
 
@@ -176,3 +176,4 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 1 | `fix(#6): the window model answers AppKit's question about quitting` | `quit_question` stays, and `quit` and `should_terminate` ask it. Mutants, each test run alone under a 20 s watchdog, control green, all 15 killed: `quit` asking while the question shows, or after Stop and Quit; `quit` recording no question; AppKit never waiting, waiting on a quit that is at once, or waiting only when asked anew; Cancel answering AppKit with no question showing, answering it twice, or leaving the question showing; Stop and Quit leaving it showing; the run's end ignoring the question, dropping it without quitting, or always quitting (also `quit_asks_only_while_an_upgrade_runs`); AppKit answered twice; an install's list searched as the app quits (also `an_upgrade_or_an_install_quit_during_searches_nothing_again`). Gate green, 490 tests |

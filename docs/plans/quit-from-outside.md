@@ -2,7 +2,7 @@
 
 Closes [#6](https://github.com/tomlin256/brew-manager/issues/6).
 
-Status: approved 2026-12-13 with decisions 1 to 3 as recommended; in progress. Deviations are under Outcome.
+Status: approved 2026-12-13 with decisions 1 to 3 as recommended; Done check 4 failed, and the amendment below, with decision 3′ as recommended, approved 2026-12-13; in progress. Deviations are under Outcome.
 
 ## Goal
 
@@ -170,6 +170,56 @@ Not in this plan: a run that survives the app's end (brew's output to a file rat
 2. A run that ends while the question shows quits the app, as Stop and Quit would have, and so lets a logout or restart go on; the menu's Quit does the same, where today its question stays. Alternative: the question stays until answered, as it does now for the menu's Quit; a logout waits on it.
 3. SIGTERM, which `kill` and `launchctl bootout` send (`cargo xtask install` and `uninstall` boot the agent out), still ends the app at once. Alternative: the app catches it and asks, as for a quit; launchd kills the app 20 s after its SIGTERM whatever the answer, so the question could not hold off a bootout.
 
+## Amendment: Quit in Activity Monitor is SIGTERM
+
+Done check 4 failed on 2026-12-13. What it found, from launchd, the unified log and `ps`:
+
+| Item | Fact |
+|---|---|
+| Quit in Activity Monitor | sends this app SIGTERM, not a quit event. As ⊗ was clicked, Activity Monitor logged `[com.apple.libquit:logging] brew-manager [68332] force quit likely`, just after LaunchServices found no app record for the app's path (`bundleID: (null)`). appleeventsd shows no quit event for the app, and RunningBoard logged its exit as `SIGTERM(15)`. Assumption 1 is false for Activity Monitor, and under decision 3 Done checks 4 and 5 cannot pass |
+| After the SIGTERM | launchd started the app again at once (`last terminating signal = Terminated: 15`): an exit by a signal is not a successful exit, so `KeepAlive` restarts the app. Quit in Activity Monitor restarts the app, with or without a run |
+| The run's brew | outlived the app, waiting, with launchd as its parent; I ended it |
+| launchd's exit timeout | `launchctl print` gives `exit timeout = 5` for the agent: launchd kills the app 5 s after its SIGTERM, not the 20 s decision 3 says |
+
+Decision 3, revisited:
+
+3′. The app catches SIGTERM and takes it as the menu's Quit (recommended). With no upgrade or install running, it quits at once, cancelling a running check, search or plan, and exits 0, so launchd leaves it stopped; during a run it asks; while the question shows, after Stop and Quit, or while AppKit waits, the window comes to the front. Quit in Activity Monitor then asks during a run, and with no run quits the app rather than restarting it. Cost: a `launchctl bootout` during a run (`cargo xtask install` and `uninstall` boot the agent out) shows the question, and launchd kills the app 5 s later, cutting the run short as it does now; `kill` asks during a run, and `kill -9` ends the app unasked. Alternative: keep decision 3. Quit in Activity Monitor then ends the app unasked and launchd restarts it; the README and CLAUDE.md drop Activity Monitor, and a new issue tracks it.
+
+With 3′:
+
+### Design of 3′
+
+- `sys::catch_term` (`src/sys.rs`): handles SIGTERM with a handler that does nothing, with `SA_RESTART`. A program the app starts gets SIGTERM's default action back at `exec`, so brew, and what it starts, still end on SIGTERM, as a cancelled check's brew must. `SIG_IGN`, which GCD's documentation suggests for a signal source, would pass to brew, which would then ignore the cancel.
+- `app::run`: once the delegate is set, `catch_term`, then a dispatch source for SIGTERM on the main queue (`dispatch2::DispatchSource` with `_dispatch_source_type_signal`; no crate to add), whose handler calls `Packages::quit`. A SIGTERM while AppKit waits reaches `Packages::quit`, which brings the window to the front and never calls `terminate:`.
+
+### Step 4: SIGTERM is a quit
+
+Work: `sys::catch_term`; the source in `app::run`; the comments that say SIGTERM ends the app.
+
+Tests (`tests/cli.rs`, which runs the app):
+- The app, its first check waiting in the stand-in (`FAKE_BREW_BLOCK`), gets SIGTERM: the stand-in ends by SIGTERM, the check's cancel, and the app exits 0. Today the app ends by signal 15, and the stand-in waits on.
+- The app, its first check ended, gets SIGTERM: it exits 0.
+
+Mutants: no handler (the app ends by signal 15); `SIG_IGN` for the handler (the stand-in waits on); a source whose handler does nothing (the app runs on).
+
+Done: gate green.
+
+### Step 5: docs
+
+- `README.md`: SIGTERM, as `kill` and Quit in Activity Monitor send, is a quit, and asks during a run; `kill -9` ends the app unasked.
+- `CLAUDE.md`, AppKit section: SIGTERM goes through `Packages::quit` too.
+
+### Done check, again
+
+With the gate green, steps 1 to 3 as above, then:
+
+4. You: Quit in Activity Monitor, then Quit: the window comes to the front asking "Stop the upgrade and quit?". Cancel: I check that the app runs on and the stand-in still waits.
+5. You: Quit in Activity Monitor again, then Stop and Quit: the app quits once the stand-in has stopped, the log's line for the run ends `stopped`, and launchd leaves the app stopped (`last exit code = 0`). I start it again.
+6. As before: a run, Quit in the menu, and the run ends with the question unanswered.
+7. You: with no run, Quit in Activity Monitor, then Quit: the app quits at once, and launchd leaves it stopped. I start it again.
+8. I put back your config, byte for byte, as before.
+9. Step 8 above, the logout, as before.
+
 ## Outcome
 
 Filled in as the steps land.
@@ -179,3 +229,4 @@ Filled in as the steps land.
 | 1 | `fix(#6): the window model answers AppKit's question about quitting` | `quit_question` stays, and `quit` and `should_terminate` ask it. Mutants, each test run alone under a 20 s watchdog, control green, all 15 killed: `quit` asking while the question shows, or after Stop and Quit; `quit` recording no question; AppKit never waiting, waiting on a quit that is at once, or waiting only when asked anew; Cancel answering AppKit with no question showing, answering it twice, or leaving the question showing; Stop and Quit leaving it showing; the run's end ignoring the question, dropping it without quitting, or always quitting (also `quit_asks_only_while_an_upgrade_runs`); AppKit answered twice; an install's list searched as the app quits (also `an_upgrade_or_an_install_quit_during_searches_nothing_again`). Gate green, 490 tests |
 | 2 | `fix(#6): AppKit's question about quitting goes to the window` | `ran` takes down a question that shows with `endSheet:returnCode:` and Cancel's code, so its handler hears Cancel. `Ui` keeps the delegate under `#[allow(dead_code)]`, as nothing reads it. The menu tests' windows answer AppKit with a closure that panics. Added: `a_quit_with_no_run_cancels_the_running_check`, which runs a real worker whose check waits in the stand-in, and shows that Quit and AppKit's question each cancel it when no run goes on; the window tests could not see the canceller otherwise. That worker logs two lines on stderr, which the AppKit test, having no harness, does not capture. Not covered by the gate: that `app::run` sets the delegate and that `reply` answers AppKit, and that the window comes to the front for a quit that waits, as it holds back in tests; Done checks 4 to 6 cover them. Mutants, each AppKit test binary run whole under a 60 s watchdog, control green, all 13 killed: AppKit kept waiting with no run (`appkit_ends_the_app_at_once_with_no_run`); AppKit's quit with no run cancelling nothing, or the app's end cancelling nothing (the cancel test hangs); Quit asking nothing; AppKit asking nothing, or not kept waiting during a run; Cancel not answering AppKit, or answering it with no question showing; the end never answering AppKit, or always answering it in place of quitting (also the menu's ⌘Q test); the run's end leaving the question up, or not quitting; the delegate answering now during a run. Gate green, 497 tests |
 | 3 | `docs(#6): quits from outside the app in the README and CLAUDE.md` | The README names a shutdown beside a logout and a restart, as the Goal does. No declaration comment needed changing beyond step 2's. Gate green, 497 tests |
+| Done check, first run | — | Steps 1 to 3 passed: the app installed, a `ConfigChanged` check ran the stand-in and found what your brew finds, and the run started and waited. Step 4 failed: Quit in Activity Monitor sent SIGTERM, and the app ended unasked; see the amendment. Steps 5 and 6 were not run; your config was put back (step 7) |

@@ -34,6 +34,16 @@ Unit tests live in the file they test (`#[cfg(test)] mod tests`). Tests that run
 
 Only `src/app/` calls Apple's frameworks (AppKit, Foundation, UserNotifications) through `objc2`. `unsafe` is denied everywhere else except `src/sys.rs` (libc), and each `unsafe` block carries a `// SAFETY:` comment. AppKit objects stay on the main thread: the worker thread hands each `Status` to the main queue. Every quit goes through `window::Packages`: the menus' and SIGTERM's (`kill`, Quit in Activity Monitor) through `Packages::quit`, and AppKit's, for a logout, a restart or a shutdown, through the app delegate. Nothing else calls `terminate:`: while AppKit waits for the app's answer, `terminate:` ends the app at once, unasked. Tests that need AppKit go in a `harness = false` test, whose `main` is on the main thread. No test opens a file in another app (`NSWorkspace`, `menu::open_in_app`, `menu::open_in_editor`): it would open on the Mac running the gate. Nor does one bring a window or alert to the front: tests build the packages window with `window::Display::Hold`. The menu's target takes what Open Log and Settings… do as closures, so tests pass ones that count.
 
+## Build and install
+
+For a source install, run:
+
+```sh
+PATH="$HOME/.cargo/bin:$PATH" cargo xtask install
+```
+
+`rustup` must be installed; `rust-toolchain.toml` selects the toolchain. Some non-login shells omit `~/.cargo/bin` from `PATH`, so prefixing the command as above makes Cargo available. This builds and signs the app, installs it in `~/Applications`, and loads its LaunchAgent, which starts the app immediately and at login. It does not make a release disk image.
+
 ## Gate
 
 Every commit passes it, on the Mac and in CI (`.github/workflows/ci.yml`, on `macos-latest`):

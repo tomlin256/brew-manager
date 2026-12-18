@@ -191,6 +191,7 @@ fn as_tested(
     env: &[(&str, std::ffi::OsString)],
 ) -> Command {
     command
+        .env("TMPDIR", dir)
         .arg("--config")
         .arg(dir.join("config.toml"))
         .arg("--brew")
@@ -309,6 +310,28 @@ impl Drop for Running {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[test]
+fn a_second_app_exits_cleanly_and_a_new_one_can_start_after_a_crash() {
+    use std::io::{BufRead as _, BufReader};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let start = || {
+        let mut app = Running(bare_app(dir.path(), Stdio::piped(), &[]));
+        let lines = BufReader::new(app.0.stderr.take().expect("piped stderr")).lines();
+        assert_notifications_off(first_line_of_note(lines));
+        app
+    };
+    let first = start();
+    let mut second = Running(bare_app(dir.path(), Stdio::piped(), &[]));
+    let mut lines = BufReader::new(second.0.stderr.take().expect("piped stderr")).lines();
+    assert_stamped(
+        lines.next().transpose().expect("log line"),
+        "Brew Manager is already running",
+    );
+    assert_eq!(second.0.wait().expect("second app exits").code(), Some(0));
+    drop(first);
+    drop(start());
 }
 
 /// The pid of the stand-in brew, as it writes it to the FIFO at `pids` once

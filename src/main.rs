@@ -14,6 +14,8 @@ use brew_manager::brew::Timeouts;
 use brew_manager::status::Status;
 use brew_manager::{app, config, log_file, menu_model, request, worker};
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -141,6 +143,27 @@ fn check_once(paths: &Paths) -> ExitCode {
     }
 }
 
+/// Hold the lock until the menu bar app exits. Never unlink the file: another
+/// launch could lock a new inode while the first one is still locked.
+fn lock_instance() -> Result<Option<File>, String> {
+    let path = std::env::temp_dir().join("io.github.tomlin256.brew-manager.lock");
+    let error = |err| format!("cannot lock {}: {err}", path.display());
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(error(err)),
+    }
+}
+
 fn main() -> ExitCode {
     match parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => {
@@ -162,6 +185,19 @@ fn main() -> ExitCode {
             // unset, the log goes where stderr is. From here on, a log line
             // that cannot be written is dropped.
             let log_path = log_file::start(config::home().ok().as_deref());
+            let log =
+                |line: &str| log_file::write(&format!("{} {line}", worker::utc(SystemTime::now())));
+            let _instance = match lock_instance() {
+                Ok(Some(lock)) => lock,
+                Ok(None) => {
+                    log("Brew Manager is already running");
+                    return ExitCode::SUCCESS;
+                }
+                Err(reason) => {
+                    log(&reason);
+                    return ExitCode::FAILURE;
+                }
+            };
             app::run(
                 worker::Settings {
                     config_file: paths.config_file(),

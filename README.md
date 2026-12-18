@@ -66,7 +66,7 @@ The first time the installed app runs, macOS asks whether it may post. To change
 
 ## Install
 
-Needs macOS 11 or later on Apple silicon, and Homebrew. Choose one installation method: Homebrew, the disk image, or source. Running two copies shows two icons.
+Needs macOS 11 or later on Apple silicon, and Homebrew. Choose one installation method: Homebrew, the disk image, or source. If Brew Manager is already running, a second launch logs that fact and exits without starting another menu bar icon or Homebrew check. This also applies to `cargo run`; `--check-once` still works independently.
 
 ### With Homebrew
 

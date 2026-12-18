@@ -31,7 +31,10 @@
 //!   starts a check at once. The worker reads the config again each time it
 //!   looks, so it finds the change after a check or at its next wake.
 //! - Each Homebrew change restarts a quiet timer; a check starts when it
-//!   expires. Changes during a check count.
+//!   expires. Changes during a check count. A change stamped before the
+//!   start of the last check, or of the running one, does not: that check
+//!   saw it. Changes queue in the worker's inputs while a run or a check
+//!   blocks it, so they can arrive long after they were stamped (#11).
 //! - A wall clock earlier than the time a wait started from makes the check
 //!   due: the clock was moved back.
 
@@ -95,6 +98,9 @@ pub struct Schedule {
     interval: Duration,
     /// The start of the running check, if one is running.
     running: Option<SystemTime>,
+    /// The start of the running check, or of the last one; `None` before
+    /// the first.
+    last_start: Option<SystemTime>,
     /// When the last check finished, if one has.
     last_finish: Option<SystemTime>,
     /// The next check from the schedule or a retry; `None` before the first.
@@ -120,6 +126,7 @@ impl Schedule {
         Self {
             interval,
             running: None,
+            last_start: None,
             last_finish: None,
             next: None,
             failures: 0,
@@ -184,8 +191,13 @@ impl Schedule {
         self.config_changed = true;
     }
 
-    /// Homebrew changed at `at`: the quiet timer restarts from then.
+    /// Homebrew changed at `at`: the quiet timer restarts from then, unless
+    /// the running check or the last one started after `at`, and so saw the
+    /// change. A tie on the clock cannot say which came first, so it counts.
     pub fn homebrew_changed(&mut self, at: SystemTime) {
+        if self.last_start.is_some_and(|start| at < start) {
+            return;
+        }
         let until = at.checked_add(QUIET).unwrap_or(at);
         self.quiet_until = Some(self.quiet_until.map_or(until, |old| old.max(until)));
     }
@@ -198,6 +210,7 @@ impl Schedule {
         }
         let trigger = self.due(now)?;
         self.running = Some(now);
+        self.last_start = Some(now);
         self.check_now = false;
         self.alerts_allowed = false;
         self.ran = None;
@@ -617,6 +630,63 @@ mod tests {
         assert_eq!(schedule.start_due(t(1010)), Some(Trigger::CheckNow));
         schedule.finished(true, t(1011));
         assert_eq!(schedule.start_due(t(1030)), Some(Trigger::HomebrewChanged));
+    }
+
+    /// A schedule whose first check ran from t(0) to t(1) and a second from
+    /// t(100) to t(101).
+    fn after_a_check_at_100() -> Schedule {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::CheckNow));
+        schedule.finished(true, t(101));
+        schedule
+    }
+
+    #[test]
+    fn a_change_from_before_the_last_check_started_gives_no_check() {
+        let mut schedule = after_a_check_at_100();
+        for at in [50, 60, 99] {
+            schedule.homebrew_changed(t(at));
+        }
+        for now in [101, 200, 1000] {
+            assert_eq!(schedule.start_due(t(now)), None, "at t({now})");
+        }
+    }
+
+    #[test]
+    fn a_change_from_before_the_running_check_started_gives_no_check() {
+        let mut schedule = after_one_good_check();
+        schedule.check_now(t(100));
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::CheckNow));
+        for at in [50, 60, 99] {
+            schedule.homebrew_changed(t(at));
+        }
+        schedule.finished(true, t(101));
+        for now in [101, 200, 1000] {
+            assert_eq!(schedule.start_due(t(now)), None, "at t({now})");
+        }
+    }
+
+    #[test]
+    fn a_change_at_the_start_of_the_last_check_counts() {
+        let mut schedule = after_a_check_at_100();
+        schedule.homebrew_changed(t(100));
+        assert_eq!(schedule.start_due(t(129)), None);
+        assert_eq!(schedule.start_due(t(130)), Some(Trigger::HomebrewChanged));
+    }
+
+    #[test]
+    fn a_backlog_from_an_upgrade_gives_no_check_after_the_upgraded_one() {
+        let mut schedule = after_one_good_check();
+        schedule.ran(Verb::Upgrade);
+        assert_eq!(schedule.start_due(t(100)), Some(Trigger::Upgraded));
+        schedule.finished(true, t(101));
+        // The upgrade's changes, taken from the worker's inputs one a pass.
+        for i in 0..1000 {
+            schedule.homebrew_changed(t(40) + Duration::from_millis(i * 59));
+            assert_eq!(schedule.start_due(t(101)), None, "change {i}");
+        }
+        assert_eq!(schedule.start_due(t(1000)), None);
     }
 
     #[test]

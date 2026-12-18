@@ -608,6 +608,38 @@ fn homebrew_changes_give_one_check_once_they_are_30_s_quiet() {
 }
 
 #[test]
+fn homebrew_changes_from_before_a_check_give_no_check_and_later_ones_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    // On the input clock the upgrade takes no time, and its check starts at
+    // after(100). The changes it made were stamped before that, and queued
+    // in the inputs while it ran: its check saw them (#11).
+    let mut inputs = vec![
+        Input::Tick(after(100)),
+        Input::Run(request(&[formula("zstd")]), Stopper::default()),
+    ];
+    inputs.extend((60..65).map(|secs| Input::HomebrewChanged(after(secs))));
+    inputs.extend([
+        Input::HomebrewChanged(after(99)),
+        Input::Tick(after(200)),
+        Input::HomebrewChanged(after(300)),
+        Input::Tick(after(329)),
+        Input::Tick(after(330)),
+    ]);
+    let heard = run_worker(dir.path(), &brew, &inputs);
+    assert_eq!(
+        triggers(&heard),
+        [Trigger::Start, Trigger::Upgraded, Trigger::HomebrewChanged]
+    );
+    assert_eq!(runs(dir.path()), 3);
+    let Some(Heard::Status(last)) = heard.last() else {
+        panic!("not a status last: {heard:#?}");
+    };
+    let good = last.last_good.as_ref().expect("a good check");
+    assert_eq!(good.at, after(330));
+}
+
+#[test]
 fn a_failing_brew_gives_a_status_carrying_the_failure() {
     let dir = tempfile::tempdir().expect("temp dir");
     let failing = Stand {

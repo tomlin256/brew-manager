@@ -2,7 +2,7 @@
 
 Closes [#11](https://github.com/tomlin256/brew-manager/issues/11).
 
-Status: 2026-12-18. Rob asked for the plan to be written and carried out without his review. Decision 1 is taken as recommended. Steps 1 and 2 have landed, and Done checks 1 and 2 pass. Done check 3 waits for the next real upgrade. Deviations are under Outcome.
+Status: 2026-12-18. Rob asked for the plan to be written and carried out without his review. Decision 1 is taken as recommended. Steps 1 and 2 have landed, and Done checks 1 and 2 pass. Done check 3 waits for the next real upgrade; Rob had #11 closed before it, on 2026-12-18. Deviations are under Outcome.
 
 ## Goal
 
@@ -95,4 +95,4 @@ Filled in as the steps land.
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
 | 1 | `fix(#11): a Homebrew change a check already saw gets no check` | The worker test reads the result of the last check from the last status the observer heard, not through `assert_checks`, which expects only the statuses of checks, and a run adds two more. Before the fix, the worker test heard 9 checks, not 3: 5 for the changes stamped after(60)–after(64), 1 for after(99), whose timer expired by the tick at after(200), and 1 for after(300). The 3 unit tests of stale changes failed too. Mutants, in a scratch copy, all 3 killed: `<=` for `<` (`a_change_at_the_start_of_the_last_check_counts`); the check removed (both stale-change unit tests, the backlog test and the worker test); `last_start` set in `finished` instead of `start_due` (`a_change_from_before_the_running_check_started_gives_no_check`). Gate green |
-| 2 | `docs(#11): the plan's outcome` | No README change: its line about checks "about 30 s after Homebrew installs, upgrades, removes or pins anything" still holds. Done check 1: `cargo xtask install` at 09:22:00Z, and the log got `check (Start): 0 outdated`. Done check 2: from 09:22:01Z to 09:24:07Z the log had no `check (HomebrewChanged)` line. Before the fix, the old app ran 3 such checks a second until it was quit at 09:18:07Z. Done check 3 waits for the next upgrade from the app. The closing comment on #11 is not posted, and #11 stays open until that check passes |
+| 2 | `docs(#11): the plan's outcome` | No README change: its line about checks "about 30 s after Homebrew installs, upgrades, removes or pins anything" still holds. Done check 1: `cargo xtask install` at 09:22:00Z, and the log got `check (Start): 0 outdated`. Done check 2: from 09:22:01Z to 09:24:07Z the log had no `check (HomebrewChanged)` line. Before the fix, the old app ran 3 such checks a second until it was quit at 09:18:07Z. Done check 3 waits for the next upgrade from the app. #11 was closed at Rob's request before that check, with a closing comment |

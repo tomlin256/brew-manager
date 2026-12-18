@@ -64,10 +64,14 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          mkdir -p tap/Casks
-          cp target/cask/brew-manager.rb tap/Casks/brew-manager.rb
-          brew style tap/Casks/brew-manager.rb
-          brew audit --cask --strict --online tap/Casks/brew-manager.rb
+          brew tap tomlin256/tap
+          casks="$(brew --repo tomlin256/tap)/Casks"
+          mkdir -p "$casks" tap/Casks
+          cp target/cask/brew-manager.rb "$casks/brew-manager.rb"
+          brew trust --cask tomlin256/tap/brew-manager
+          brew style tomlin256/tap/brew-manager
+          brew audit --cask --strict --online tomlin256/tap/brew-manager
+          cp "$casks/brew-manager.rb" tap/Casks/brew-manager.rb
           cd tap
           if git diff --quiet HEAD -- Casks/brew-manager.rb && git ls-files --error-unmatch Casks/brew-manager.rb >/dev/null 2>&1; then
             echo "The cask is unchanged"

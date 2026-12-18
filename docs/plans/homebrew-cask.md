@@ -72,7 +72,7 @@ cask "brew-manager" do
   homepage "https://github.com/tomlin256/brew-manager"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :big_sur"
+  depends_on :macos
 
   app "Brew Manager.app"
 
@@ -93,7 +93,7 @@ end
 ```
 
 - The stanzas follow the Cask Cookbook's order. The final text is whatever passes `brew style` and `brew audit --cask --strict`, which may add or move a stanza.
-- `depends_on arch: :arm64` makes an Intel Mac refuse with Homebrew's own message, as the image is arm64 only. `depends_on macos: ">= :big_sur"` is the bundle's `LSMinimumSystemVersion`, 11.0.
+- `depends_on arch: :arm64` rules out Intel Macs. Homebrew treats the bundle's minimum (Big Sur, 11.0) as a redundant lower bound and expects `depends_on :macos`.
 - `uninstall quit:` ends the running app on `brew uninstall`, and on `brew upgrade` from a terminal, which then reopens it. From the app's own window Homebrew skips the quit, as the app hosts `brew`, so the running copy goes on until it is quit. Step 4 measures both.
 - No `postflight` touches the quarantine (decision 3).
 
@@ -254,4 +254,5 @@ Filled in as the steps land.
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
 | 2 | [tap `342ced8`](https://github.com/tomlin256/homebrew-tap/commit/342ced8) | Public tap created with README, MIT license and CI. The [first CI run](https://github.com/tomlin256/homebrew-tap/actions/runs/50290387702) passed with no casks yet. |
-| 3 | [#15](https://github.com/tomlin256/brew-manager/pull/15) | Configured the tap's write key and the app repo's `TAP_DEPLOY_KEY` secret. Verified a temporary branch push and deletion with the key, then removed its local files. Started the [nonpublishing rehearsal](https://github.com/tomlin256/brew-manager/actions/runs/50290536282). |
+| 3 | [#15](https://github.com/tomlin256/brew-manager/pull/15) | Verified the tap's write key with a temporary branch push and deletion, stored `TAP_DEPLOY_KEY`, and removed the local key files. The [nonpublishing rehearsal](https://github.com/tomlin256/brew-manager/actions/runs/50290536282) passed: it rendered the cask and kept `Brew-Manager-0.1.0-arm64.dmg` as a run artifact. The tap stayed at `342ced8`; the cask audit and real install remain for step 4. |
+| 4 (in progress) | Local trial | Homebrew rejected audits by file path and the explicit Big Sur dependency. Style and strict audit passed by qualified cask name after correcting the recipe. Homebrew installed the trial 0.1.0 app in `/Applications`; `codesign --verify --strict` passed, quarantine was present, and `spctl --assess` rejected it. The Finder first-open and subsequent upgrade/removal checks are still pending. |

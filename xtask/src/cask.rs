@@ -17,13 +17,12 @@ use std::process::{Command, Stdio};
 /// The architecture the cask's image is made for: the only one released.
 pub const ARCH: &str = "arm64";
 
-/// The macOS release named `MINIMUM_MACOS`, as a cask's `depends_on macos:`
-/// spells it.
-fn macos_symbol(minimum: &str) -> Result<&'static str, String> {
+/// Homebrew considers Big Sur a redundant lower bound for macOS casks.
+fn macos_dependency(minimum: &str) -> Result<&'static str, String> {
     match minimum {
-        "11.0" => Ok(":big_sur"),
+        "11.0" => Ok(":macos"),
         other => Err(format!(
-            "no cask name for macOS {other}: teach `macos_symbol` its release's name"
+            "no cask dependency for macOS {other}: update `macos_dependency`"
         )),
     }
 }
@@ -81,7 +80,7 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
 pub fn cask_text(version: &str, sha256: &str) -> Result<String, String> {
     let token = APP_NAME.to_lowercase().replace(' ', "-");
     let image = image_name("#{version}", ARCH);
-    let macos = macos_symbol(MINIMUM_MACOS)?;
+    let macos = macos_dependency(MINIMUM_MACOS)?;
     Ok(format!(
         r#"cask "{token}" do
   version "{version}"
@@ -93,7 +92,7 @@ pub fn cask_text(version: &str, sha256: &str) -> Result<String, String> {
   homepage "{REPOSITORY}"
 
   depends_on arch: :{ARCH}
-  depends_on macos: ">= {macos}"
+  depends_on {macos}
 
   app "{APP_NAME}.app"
 
@@ -135,7 +134,7 @@ mod tests {
   homepage "https://github.com/tomlin256/brew-manager"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :big_sur"
+  depends_on :macos
 
   app "Brew Manager.app"
 

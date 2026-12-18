@@ -37,6 +37,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" target/dmg/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Cask for the image the release carries
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p target/released
+          gh release download "$TAG" --pattern '*.dmg' --dir target/released --clobber --repo "$GITHUB_REPOSITORY"
+          cargo --locked xtask cask target/released/*.dmg --tag "$TAG"
+      - name: Cask for the image just built
+        if: github.event_name != 'release'
+        run: cargo --locked xtask cask target/dmg/*.dmg
+      - name: Show the cask
+        run: cat target/cask/brew-manager.rb
+      - name: Check out the tap
+        if: github.event_name == 'release'
+        uses: actions/checkout@v7
+        with:
+          repository: tomlin256/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Check the cask and push it to the tap
+        if: github.event_name == 'release'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p tap/Casks
+          cp target/cask/brew-manager.rb tap/Casks/brew-manager.rb
+          brew style tap/Casks/brew-manager.rb
+          brew audit --cask --strict --online tap/Casks/brew-manager.rb
+          cd tap
+          if git diff --quiet HEAD -- Casks/brew-manager.rb && git ls-files --error-unmatch Casks/brew-manager.rb >/dev/null 2>&1; then
+            echo "The cask is unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/brew-manager.rb
+          git commit -m "brew-manager ${TAG#v}"
+          git push
       - name: Keep it as the run's artifact
         if: github.event_name != 'release'
         uses: actions/upload-artifact@v7

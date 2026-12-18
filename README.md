@@ -66,9 +66,11 @@ The first time the installed app runs, macOS asks whether it may post. To change
 
 ## Install
 
-Needs macOS 11 or later on Apple silicon, and Homebrew. Install it one way, from the disk image or from source, not both: each way starts its own copy, and two copies show two icons.
+Needs macOS 11 or later on Apple silicon, and Homebrew. Choose one installation method: Homebrew, the disk image, or source. Running two copies shows two icons.
 
 ### With Homebrew
+
+The public install command will work once the first cask is published to [the tap](https://github.com/tomlin256/homebrew-tap):
 
 ```sh
 brew install --cask tomlin256/tap/brew-manager
@@ -76,7 +78,7 @@ brew install --cask tomlin256/tap/brew-manager
 
 This taps `tomlin256/homebrew-tap` and installs `Brew Manager.app` from the release's disk image into `/Applications`. After `brew tap tomlin256/tap` and `brew trust --cask tomlin256/tap/brew-manager`, `brew install brew-manager` works too. The app is signed ad hoc, not notarized, so macOS blocks its first open: allow it under Open Anyway in System Settings > Privacy & Security. To start it at each login, add it under Open at Login in System Settings > General > Login Items & Extensions.
 
-`brew upgrade --cask brew-manager` updates it, and so does the app's Upgrade tab. `brew uninstall --cask brew-manager` quits and removes it; `--zap` also removes its config, state and log.
+Open Brew Manager from Applications to see its menu bar icon; installation alone doesn't start it. A terminal upgrade (`brew upgrade --cask brew-manager`) reopens the app if it was running. If you update Brew Manager from its own Upgrade tab, quit and reopen it to run the new version. `brew uninstall --cask brew-manager` quits and removes it; `--zap` also removes its config, state and log.
 
 ### From the disk image
 

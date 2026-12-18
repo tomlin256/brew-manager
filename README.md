@@ -70,7 +70,7 @@ Needs macOS 11 or later on Apple silicon, and Homebrew. Choose one installation 
 
 ### With Homebrew
 
-The public install command will work once the first cask is published to [the tap](https://github.com/tomlin256/homebrew-tap):
+Install from [the tap](https://github.com/tomlin256/homebrew-tap):
 
 ```sh
 brew install --cask tomlin256/tap/brew-manager
@@ -84,7 +84,7 @@ Open Brew Manager from Applications to see its menu bar icon; installation alone
 
 1. Download `Brew-Manager-<version>-arm64.dmg` from the [latest release](https://github.com/tomlin256/brew-manager/releases/latest).
 2. Open it, and drag Brew Manager to Applications.
-3. Open Brew Manager from Applications. It is signed ad hoc, not notarized, so macOS blocks its first open.
+3. Open Brew Manager from Applications. It is signed ad hoc, not notarized. If macOS says Apple could not verify the app, dismiss the warning, then choose **Open Anyway** in System Settings > Privacy & Security if you trust the download.
 4. To start it at each login, add it under Open at Login in System Settings > General > Login Items & Extensions (Login Items on older macOS).
 
 After Quit, open it again from Applications. To update, quit it, drag the newer image's Brew Manager to Applications, choose Replace, and open it.

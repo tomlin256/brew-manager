@@ -2,7 +2,14 @@
 
 Closes [#14](https://github.com/tomlin256/brew-manager/issues/14).
 
-Status: written 2026-12-18, waiting for your approval. Steps 1–5 can land at once. Step 6 waits for #2 (a release that carries a disk image) and for decision 1 (a public repo).
+Status: [#15](https://github.com/tomlin256/brew-manager/pull/15) merged the cask generator, release workflow changes and install instructions. Both repositories are now public:
+
+| Repository | What it holds | What remains to do |
+|---|---|---|
+| `tomlin256/brew-manager` | The app's source code and releases. Homebrew downloads the app from here. | Publish the first release with the app and its install recipe (step 6). |
+| [`tomlin256/homebrew-tap`](https://github.com/tomlin256/homebrew-tap) | The install recipe, called a *cask*. It tells Homebrew which release to download and how to install it. | The publishing key is ready. The first recipe arrives with the release (step 6). |
+
+Making the app repo public does not create the tap or publish the recipe. Check the install on a Mac with your go-ahead (step 4), confirm the first-open instructions (step 5), then publish the first Homebrew release (step 6).
 
 ## Goal
 
@@ -23,7 +30,7 @@ All on 2026-12-18, read-only, on this Mac (macOS 27.2.1, arm64): Homebrew 7.0.21
 
 | Item | Fact |
 |---|---|
-| The repo | `tomlin256/brew-manager` is private, MIT, with 0 stars and 0 forks. v0.1.0, the only release, has no assets: the first disk image comes with v0.2.0 (#2, step 6, which waits for #9 and for your Done check 2) |
+| The repo at the time of the probe | `tomlin256/brew-manager` was private, MIT, with 0 stars and 0 forks. v0.1.0, then the only release, had no assets. The first disk image is planned for v0.2.0 (#2, step 6, which waits for #9 and for your Done check 2) |
 | The name | `brew search brew-manager` lists `brew-gem` and `remanager`; `brew info brew-manager` and `brew info --cask brew-manager` find nothing. No formula or cask of that name exists |
 | The bare name | With no tap, Homebrew looks only in `homebrew/core` and `homebrew/cask`. `homebrew/cask` takes an app its owner submits only at 90 forks, 90 watchers or 225 stars, and only if it passes Gatekeeper, which means Developer ID signed and notarized (`Package-Acceptance-Policy.md`, `Acceptable-Casks.md`). This repo has none of the counts, and the app is ad hoc signed |
 | A tap | `brew tap user/repo` clones `https://github.com/user/homebrew-repo`, and its casks sit in `Casks/` (`Taps.md`, `How-to-Create-and-Maintain-a-Tap.md`) |
@@ -108,7 +115,7 @@ After "Attach it to the release", for a published release only, `release.yml`:
 4. copies the cask in and runs `brew style` and `brew audit --cask --strict --online` on it, and a failure stops the run before the push;
 5. commits `brew-manager <version>` and pushes, and does nothing when the cask is unchanged, as on a rerun.
 
-Run by hand, the workflow also renders the cask for the image it just built, and runs `brew style` and `brew audit --cask --strict`, offline, on it. It prints the cask in the log and pushes nothing.
+Run by hand, the workflow renders and prints the cask for the image it just built and pushes nothing. Only the published-release path runs `brew style` and `brew audit` in this workflow; step 4 checks the cask locally before release.
 
 - The release token keeps `contents: write` for the upload. The tap's key can write the tap and nothing else. This repo's checkout keeps no credentials, and the tap's checkout keeps the key only for its push.
 - The key is made once: `ssh-keygen -t ed25519` in the scratchpad, its public half added to the tap as a deploy key with write access (`gh repo deploy-key add`), its private half set as the secret `TAP_DEPLOY_KEY` (`gh secret set`), and the file removed. It is listed under Settings > Deploy keys on the tap, and removing it there ends its access.
@@ -163,7 +170,7 @@ Tests: none of its own. It runs `cargo xtask cask`, which step 1 tests. Its chec
 
 Done:
 1. While the key's file still exists, a push of a throwaway branch to the tap with it works, and the branch is deleted; then the file is removed.
-2. `gh workflow run release.yml --ref main` is green: the log holds the cask and the results of `brew style` and `brew audit`, and the tap has no new commit.
+2. `gh workflow run release.yml --ref main` is green: the log holds the cask and the tap has no new commit. This run does not verify the cask's style or audit.
 3. The first push to the tap's `main` waits for a release (step 6).
 
 ### Step 4: the Done check on this Mac, with the real image
@@ -200,7 +207,7 @@ Done: docs pushed.
 
 ### Step 6: the first real release
 
-Waits for #2's step 6, which releases v0.2.0 with your go-ahead (#9 first, as the milestone says), and for decision 1. The release's run attaches the image and then pushes the cask.
+Before tagging v0.2.0, confirm that `tomlin256/brew-manager` is public and the tap and its write key are ready. Release with your go-ahead under #2's step 6 (#9 first, as the milestone says). The release's run attaches the image to the app repo and then pushes the cask to the tap.
 
 Done:
 1. The run is green and its annotations are read. The tap holds the commit `brew-manager 0.2.0`, and `brew style` and `brew audit --cask --strict --online` pass on its cask.
@@ -211,7 +218,7 @@ Done:
 
 | Risk | Answer | Cost |
 |---|---|---|
-| The repo stays private | decision 1: without it a cask downloads only for someone with a token that Homebrew passes to no release URL, and the app's own upgrades have none | no `brew install` for anyone else |
+| The release is published before the app repo is public | check the app repo's visibility before tagging (step 6) | Homebrew users cannot download a private release anonymously |
 | Public means anyone reads the commits' author address | decision 1: GitHub's noreply address covers new commits, and a history rewrite, which would cover old ones, is not proposed | the address stays in 63 old commits |
 | Gatekeeper blocks the first open (ad hoc signature, Homebrew's quarantine) | `caveats` and the README say what lets it open, as step 4 finds it; notarization ends it (the #2 follow-up); decision 3 | one step per Mac |
 | A Mac that has not tapped the repo cannot `brew install brew-manager` | the README gives the qualified name, which taps and trusts in one command | none |
@@ -232,9 +239,9 @@ Assumptions:
 
 Not in this plan: notarization (the #2 decision 1 follow-up), which would end the first-open block and is the other half of what `homebrew/cask` needs; a submission to `homebrew/cask`; an Open at Login item; an Intel or universal app; a formula that builds from source, as it would install the bare binary, which has no notifications and no sudo helper, and the app needs its bundle.
 
-## Decisions for you
+## Planning assumption and design decisions
 
-1. Make `tomlin256/brew-manager` public: a cask downloads anonymously only from a public repo. The commits' author address becomes readable to anyone, as the probe counted. Alternative: keep it private, and step 6 and the whole point of the issue stop: nobody else can `brew install` it. I do not change the repo's visibility; that is yours to do.
+1. **Completed:** you made the existing `tomlin256/brew-manager` repo public so anyone can download its releases without signing in. Its commit history is public too.
 2. The tap is `tomlin256/homebrew-tap`, so the command is `brew install --cask tomlin256/tap/brew-manager`, with room for other casks. Alternatives: `tomlin256/homebrew-brew-manager`, whose command is `brew install --cask tomlin256/brew-manager/brew-manager`; or this repo as the tap, with a `Casks/` folder here: no new repo and no deploy key, but a Mac taps it by its URL first (`brew tap tomlin256/brew-manager https://github.com/tomlin256/brew-manager`), a release's workflow commits to `main`, and every `brew update` fetches this repo.
 3. Leave the quarantine alone: Gatekeeper blocks the first open as for the image, and `caveats` and the README say how to go past it. Alternative: a `postflight` that removes `com.apple.quarantine`: no block, but the cask then bypasses Gatekeeper for everyone who installs it, which Homebrew refuses for its own casks.
 4. The release workflow pushes the cask, with a deploy key. Alternatives: by hand after each release, from `cargo xtask cask`'s output: no secret, but a forgotten step leaves `brew install` on the old release; or a schedule in the tap that pulls the latest release: no secret, but it lags by its period, and GitHub disables a public repo's scheduled workflows after 60 days without activity, so it can stall unseen after a quiet spell.
@@ -246,3 +253,5 @@ Filled in as the steps land.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|
+| 2 | [tap `342ced8`](https://github.com/tomlin256/homebrew-tap/commit/342ced8) | Public tap created with README, MIT license and CI. The [first CI run](https://github.com/tomlin256/homebrew-tap/actions/runs/50290387702) passed with no casks yet. |
+| 3 | [#15](https://github.com/tomlin256/brew-manager/pull/15) | Configured the tap's write key and the app repo's `TAP_DEPLOY_KEY` secret. Verified a temporary branch push and deletion with the key, then removed its local files. Started the [nonpublishing rehearsal](https://github.com/tomlin256/brew-manager/actions/runs/50290536282). |

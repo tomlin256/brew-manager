@@ -7,10 +7,10 @@
 // full license information.
 // =============================================================================
 
-//! `cargo xtask bundle | dmg | install | uninstall`: the tasks that the
+//! `cargo xtask bundle | dmg | install | uninstall | cask`: the tasks that the
 //! library builds as lists of steps, run against this Mac.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use xtask::{Paths, Task};
 
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
         Task::Dmg { tag } => dmg(&paths, tag.as_deref()),
         Task::Install => install(&paths),
         Task::Uninstall => uninstall(&paths),
+        Task::Cask { image, tag } => cask(&paths, &image, tag.as_deref()),
         Task::Help => Ok(()),
     });
     match result {
@@ -120,5 +121,22 @@ fn uninstall(paths: &Paths) -> Result<(), String> {
          log {} stay",
         paths.log().display()
     );
+    Ok(())
+}
+
+/// Checks the tag, if given, and the image's name, before anything is
+/// written; then writes the cask with the image's SHA-256.
+fn cask(paths: &Paths, image: &Path, tag: Option<&str>) -> Result<(), String> {
+    if let Some(tag) = tag {
+        xtask::check_tag(tag, xtask::VERSION)?;
+    }
+    xtask::cask::check_image_name(image, xtask::VERSION)?;
+    let text = xtask::cask::cask_text(xtask::VERSION, &xtask::cask::sha256_of(image)?)?;
+    let path = paths.cask();
+    let folder = path.parent().ok_or("the cask has no folder")?;
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    println!("{}", path.display());
     Ok(())
 }

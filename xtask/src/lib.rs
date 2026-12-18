@@ -17,6 +17,8 @@
 //! check; `tests/bundle.rs` runs a bundle's list for real, `tests/dmg.rs` an
 //! image's, and `tests/notices.rs` gathers the workspace's notices.
 
+pub mod cask;
+
 use plist::{Dictionary, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -40,6 +42,12 @@ pub const MINIMUM_MACOS: &str = "11.0";
 
 /// The app's version, which the workspace gives the app and this task alike.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The app's repository, whose releases carry the disk image.
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The folder of the app's config and state, under the home folder.
+pub const CONFIG_DIR: &str = "Library/Application Support/brew-manager";
 
 /// The log the agent sends the app's stderr to, under the home folder.
 pub const LOG: &str = "Library/Logs/brew-manager.log";
@@ -86,10 +94,17 @@ pub enum Task {
     },
     Install,
     Uninstall,
+    /// The Homebrew cask for the disk image `image`; with a tag, only if it
+    /// is `v` and the version.
+    Cask {
+        image: PathBuf,
+        tag: Option<String>,
+    },
 }
 
 pub const USAGE: &str = "\
-Usage: cargo xtask bundle | dmg [--tag TAG] | install | uninstall | help
+Usage: cargo xtask bundle | dmg [--tag TAG] | install | uninstall
+                   | cask IMAGE [--tag TAG] | help
 
   bundle     Build the release binary and assemble it as
              target/bundle/Brew Manager.app, with the license notices of
@@ -102,6 +117,10 @@ Usage: cargo xtask bundle | dmg [--tag TAG] | install | uninstall | help
              LaunchAgent that starts it now and at each login
   uninstall  Stop the app, and remove the LaunchAgent and the app; the
              config, the state and the log stay
+  cask       Write target/cask/brew-manager.rb, the Homebrew cask for the
+             disk image IMAGE, named Brew-Manager-<version>-arm64.dmg, with
+             that version and the SHA-256 of IMAGE. With --tag, first check
+             that TAG is v<version>
 ";
 
 /// Parses the arguments after `cargo xtask`. The error names what is wrong.
@@ -113,9 +132,20 @@ pub fn parse(args: &[String]) -> Result<Task, String> {
         ["dmg", "--tag", tag] => Ok(Task::Dmg {
             tag: Some((*tag).to_owned()),
         }),
-        ["dmg", "--tag", _, extra, ..] | [_, extra, ..] => {
-            Err(format!("unexpected argument `{extra}`"))
-        }
+        ["cask"] => Err("`cask` needs the disk image to make the cask for".to_owned()),
+        ["cask", image] => Ok(Task::Cask {
+            image: PathBuf::from(image),
+            tag: None,
+        }),
+        ["cask", _, "--tag"] => Err("`--tag` needs a tag, such as v0.2.0".to_owned()),
+        ["cask", image, "--tag", tag] => Ok(Task::Cask {
+            image: PathBuf::from(image),
+            tag: Some((*tag).to_owned()),
+        }),
+        ["cask", _, "--tag", _, extra, ..]
+        | ["cask", _, extra, ..]
+        | ["dmg", "--tag", _, extra, ..]
+        | [_, extra, ..] => Err(format!("unexpected argument `{extra}`")),
         [task] => match *task {
             "bundle" => Ok(Task::Bundle),
             "dmg" => Ok(Task::Dmg { tag: None }),
@@ -247,6 +277,11 @@ impl Paths {
     /// name for it).
     pub fn image(&self, arch: &str) -> PathBuf {
         self.target.join("dmg").join(image_name(VERSION, arch))
+    }
+
+    /// The cask that `cask` writes.
+    pub fn cask(&self) -> PathBuf {
+        self.target.join("cask/brew-manager.rb")
     }
 
     /// Where `dmg` mounts the image to check it.
@@ -1205,6 +1240,20 @@ mod tests {
         );
         assert_eq!(parse(&args(&["install"])), Ok(Task::Install));
         assert_eq!(parse(&args(&["uninstall"])), Ok(Task::Uninstall));
+        assert_eq!(
+            parse(&args(&["cask", "a.dmg"])),
+            Ok(Task::Cask {
+                image: PathBuf::from("a.dmg"),
+                tag: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&["cask", "a.dmg", "--tag", "v1"])),
+            Ok(Task::Cask {
+                image: PathBuf::from("a.dmg"),
+                tag: Some("v1".to_owned())
+            })
+        );
         assert_eq!(parse(&args(&["help"])), Ok(Task::Help));
         assert_eq!(parse(&args(&["--help"])), Ok(Task::Help));
     }
@@ -1232,6 +1281,15 @@ mod tests {
             parse(&args(&["dmg", "--tag", "v0.2.0", "now"])),
             Err("unexpected argument `now`".to_owned())
         );
+        assert!(parse(&args(&["cask"])).is_err());
+        assert_eq!(
+            parse(&args(&["cask", "a.dmg", "--tag"])),
+            Err("`--tag` needs a tag, such as v0.2.0".to_owned())
+        );
+        assert_eq!(
+            parse(&args(&["cask", "a.dmg", "extra"])),
+            Err("unexpected argument `extra`".to_owned())
+        );
         assert_eq!(
             parse(&args(&["bundle", "--tag", "v0.2.0"])),
             Err("unexpected argument `--tag`".to_owned())
@@ -1240,7 +1298,14 @@ mod tests {
 
     #[test]
     fn usage_names_each_task() {
-        for task in ["bundle", "dmg [--tag TAG]", "install", "uninstall", "help"] {
+        for task in [
+            "bundle",
+            "dmg [--tag TAG]",
+            "install",
+            "uninstall",
+            "cask IMAGE [--tag TAG]",
+            "help",
+        ] {
             assert!(USAGE.contains(task), "usage lacks {task}");
         }
     }

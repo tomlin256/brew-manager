@@ -1051,9 +1051,9 @@ fn stop(uid: u32) -> [Step; 2] {
 /// How often [`Step::AwaitUnloaded`] asks launchd.
 pub const UNLOAD_PAUSE: Duration = Duration::from_millis(100);
 
-/// How many pauses [`Step::AwaitUnloaded`] waits through: 30 s, which is
-/// launchd's own 20 s `ExitTimeOut` (after which it kills the app) and some
-/// to spare.
+/// How many pauses [`Step::AwaitUnloaded`] waits through: 30 s, covering the
+/// agent's observed 5 s launchd exit timeout (after which it kills the app),
+/// with time to spare for launchd to let the service go.
 pub const UNLOAD_PAUSES: u32 = 300;
 
 /// Asks `loaded` until it says no, calling `sleep` with `pause` between

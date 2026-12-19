@@ -17,7 +17,7 @@
 
 use brew_manager::brew::{Kind, Timeouts};
 use brew_manager::config::Config;
-use brew_manager::relations::{Key, Relations};
+use brew_manager::relations::Key;
 use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
 use brew_manager::schedule::Trigger;
 use brew_manager::search::{Listed, Query, Search};
@@ -260,13 +260,23 @@ fn a_check_that_finds_packages_reads_their_relations() {
 }
 
 #[test]
-fn a_check_that_finds_nothing_runs_no_info() {
+fn a_check_that_finds_nothing_still_loads_show_all() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (outcome, groups) = check_with(dir.path(), &EMPTY);
-    assert_eq!(log(dir.path()), ["outdated --json=v2"]);
-    assert_eq!(groups, 1);
+    assert_eq!(
+        log(dir.path()),
+        ["outdated --json=v2", "info --json=v2 --installed"]
+    );
+    assert_eq!(groups, 2);
     let found = outcome.result.expect("the check succeeds");
-    assert_eq!(found.relations, Ok(Relations::default()));
+    assert!(found.packages.is_empty());
+    assert!(
+        found
+            .relations
+            .unwrap()
+            .current
+            .contains_key(&formula("lz4"))
+    );
 }
 
 #[test]
@@ -959,6 +969,34 @@ fn a_failed_check_drops_nothing() {
     let heard = run_worker_alerting(dir.path(), &brew, &[], 0);
     assert!(assert_checks(&heard, 1)[0].failure.is_some());
     assert_eq!(state(dir.path()), Some(before));
+}
+
+#[test]
+fn ignored_formula_is_not_reported_and_only_opted_in_names_run() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &UNPINNED);
+    let mut rules = brew_manager::config::Rules::default();
+    rules.ignored.insert(formula("wget"));
+    rules.automatic.insert(formula("node"));
+    rules
+        .save(&dir.path().join("config.toml"))
+        .expect("save rules");
+    let automatic = |key| Input::Automatic(request(&[key]), Stopper::default(), after(0));
+    let heard = run_worker_alerting(
+        dir.path(),
+        &brew,
+        &[
+            automatic(formula("wget")),
+            automatic(cask("node")),
+            automatic(formula("node")),
+        ],
+        0,
+    );
+    assert_eq!(alerts(&heard), ["1 Homebrew update: node"]);
+    assert!(!state(dir.path()).expect("state").contains("wget"));
+    let calls = change_runs(dir.path());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "upgrade --yes --formula node");
 }
 
 #[test]

@@ -58,9 +58,9 @@ pub struct Outcome {
 
 /// One check: reads the config at `config_file`, finds brew (`brew_override`,
 /// else the config's `brew_path`, else Homebrew's standard paths), and runs
-/// `brew outdated --json=v2` under `timeouts`. When that finds anything,
-/// `brew info --json=v2 --installed` follows, for the relations among the
-/// packages; its failure leaves the check good. `started` gets each run's
+/// `brew outdated --json=v2` under `timeouts`. `brew info --json=v2 --installed`
+/// follows for Show All and the relations among outdated packages; its
+/// failure leaves the check good. `started` gets each run's
 /// process group as soon as brew starts, so the caller can cancel it.
 pub fn check(
     config_file: &Path,
@@ -96,11 +96,7 @@ pub fn check(
         .and_then(brew::packages)
         .map_err(|error| error.to_string());
     let result = result.map(|packages| {
-        let relations = if packages.is_empty() {
-            Ok(Relations::default())
-        } else {
-            relations_of(&brew, &packages, timeouts, &mut started)
-        };
+        let relations = relations_of(&brew, &packages, timeouts, &mut started);
         Found {
             packages,
             relations,
@@ -250,6 +246,8 @@ pub enum Input {
     /// stops this request alone, from when it is sent: while it waits behind
     /// a check too.
     Run(Request, Stopper),
+    /// A standing opt-in, only valid for the check that selected the names.
+    Automatic(Request, Stopper, SystemTime),
 }
 
 /// Where the worker thread's idea of the time comes from.
@@ -456,6 +454,7 @@ fn run(
             alert(settings, &mut outcome, &mut observer);
             log_file::write(&log_line(finished, trigger, &outcome.result));
             if let Ok(config) = &outcome.config {
+                status.rules.clone_from(&config.rules);
                 schedule.set_interval(config.check_interval);
             }
             schedule.finished(outcome.result.is_ok(), finished);
@@ -493,11 +492,19 @@ fn run(
                 let plan = run_plan(settings, request, running, now);
                 observer.planned(&plan);
             }
-            Ok(Input::Run(request, stopper)) => {
+            Ok(input @ (Input::Run(..) | Input::Automatic(..))) => {
+                let (request, stopper, brew) = match input {
+                    Input::Run(request, stopper) => (request, stopper, brew_for(settings)),
+                    Input::Automatic(request, stopper, at) => {
+                        let brew = automatic_brew(settings, &status, &request, at, read.as_ref());
+                        (request, stopper, brew)
+                    }
+                    _ => unreachable!(),
+                };
                 let verb = request.verb();
                 status.changing = Some(verb);
                 observer.status(&status);
-                let ran = run_request(settings, request, &stopper, &mut observer, now);
+                let ran = run_request(settings, brew, request, &stopper, &mut observer, now);
                 status.changing = None;
                 schedule.ran(verb);
                 observer.ran(&ran);
@@ -607,6 +614,31 @@ fn dry_run(
     result.map_err(|reason| format!("{command} failed: {reason}"))
 }
 
+fn automatic_brew(
+    settings: &Settings,
+    status: &Status,
+    request: &Request,
+    at: SystemTime,
+    checked: Option<&Result<Config, String>>,
+) -> Result<PathBuf, String> {
+    let path = settings.config_file.as_ref().map_err(Clone::clone)?;
+    let config = config::load(path)?;
+    if request.verb() != crate::request::Verb::Upgrade
+        || status.failure.is_some()
+        || status.last_good.as_ref().map(|good| good.at) != Some(at)
+        || checked.and_then(|result| result.as_ref().ok()) != Some(&config)
+        || !request.keys().iter().all(|key| {
+            config.rules.automatic.contains(key)
+                && status
+                    .upgradable()
+                    .any(|p| crate::relations::Key::of(p) == *key)
+        })
+    {
+        return Err("automatic upgrade cancelled: check or settings changed".to_owned());
+    }
+    find_brew(&config, path, settings.brew_override.as_deref()).map_err(|error| error.to_string())
+}
+
 /// The upgrade or install of `request`: `brew upgrade --yes` or
 /// `brew install --yes` for each kind, formulae first, with no time limit,
 /// handing `observer` each line of brew's output. A run that fails does not
@@ -615,12 +647,12 @@ fn dry_run(
 /// clock.
 fn run_request(
     settings: &Settings,
+    brew: Result<PathBuf, String>,
     request: Request,
     stopper: &Stopper,
     observer: &mut impl Observer,
     now: SystemTime,
 ) -> Ran {
-    let brew = brew_for(settings);
     let runs = request
         .batches()
         .into_iter()
@@ -707,11 +739,13 @@ fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observe
     }
     let path = alerts::state_path(config_file);
     let recorded = alerts::load(&path).and_then(|state| {
-        let new = alerts::new_packages(&state, packages);
+        // A choice made while brew ran applies before the notification.
+        let rules = config::Rules::load(config_file)?;
+        let new = alerts::new_packages(&state, packages, &rules);
         if !new.is_empty() {
             observer.alert(&alerts::text(&new));
         }
-        let next = alerts::next_state(&state, packages);
+        let next = alerts::next_state(&state, packages, &rules);
         if next == state {
             Ok(())
         } else {
@@ -918,6 +952,46 @@ mod tests {
     }
 
     #[test]
+    fn ignore_chosen_during_a_check_suppresses_its_notification() {
+        struct Listening;
+        impl Observer for Listening {
+            fn status(&mut self, _: &Status) {}
+            fn alerts_on(&self) -> bool {
+                true
+            }
+            fn alert(&mut self, text: &str) {
+                panic!("unexpected alert: {text}")
+            }
+        }
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        let mut outcome = Outcome {
+            config: config::load(&path),
+            brew: None,
+            result: Ok(Found {
+                packages: vec![Package {
+                    kind: Kind::Cask,
+                    name: "claude".to_owned(),
+                    installed_version: "1".to_owned(),
+                    current_version: "2".to_owned(),
+                    pinned: false,
+                }],
+                relations: Ok(Relations::default()),
+            }),
+        };
+        let mut rules = config::Rules::default();
+        rules.ignored.insert(Key::new(Kind::Cask, "claude"));
+        rules.save(&path).expect("save");
+        let settings = Settings {
+            config_file: Ok(path.clone()),
+            ..no_config()
+        };
+        alert(&settings, &mut outcome, &mut Listening);
+        assert!(outcome.result.is_ok());
+        assert!(!alerts::state_path(&path).exists());
+    }
+
+    #[test]
     fn a_missing_config_file_fails_plans_and_upgrades_with_its_reason() {
         let running = Mutex::new(None);
         let request = Request::new(
@@ -930,7 +1004,14 @@ mod tests {
         .expect("a request");
         let plan = run_plan(&no_config(), request.clone(), &running, at(0));
         assert_eq!(plan.result, Err(NO_HOME.to_owned()));
-        let ran = run_request(&no_config(), request, &Stopper::default(), &mut Deaf, at(0));
+        let ran = run_request(
+            &no_config(),
+            brew_for(&no_config()),
+            request,
+            &Stopper::default(),
+            &mut Deaf,
+            at(0),
+        );
         let failed = Ended::Failed(NO_HOME.to_owned());
         assert_eq!(
             ran.runs,

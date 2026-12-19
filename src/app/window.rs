@@ -16,7 +16,9 @@
 //! output is an `NSTextView`, and the chicken box and the question a quit
 //! asks during a run are `NSAlert` sheets.
 
-use crate::request::{Plan, Ran};
+use crate::config::Rules;
+use crate::relations::Key;
+use crate::request::{Plan, Ran, Request};
 use crate::search::Search;
 use crate::status::Status;
 use crate::window_model::{
@@ -51,10 +53,12 @@ use std::time::SystemTime;
 
 /// The Upgrade tab's columns, in order, by identifier, with their titles and
 /// widths. The first holds the tree and the tick boxes.
-pub const COLUMNS: [(&str, &str, f64); 3] = [
-    ("package", "Package", 320.0),
-    ("installed", "Installed", 150.0),
-    ("available", "Available", 150.0),
+pub const COLUMNS: [(&str, &str, f64); 5] = [
+    ("package", "Package", 275.0),
+    ("installed", "Installed", 105.0),
+    ("available", "Available", 105.0),
+    ("ignore", "Ignore", 60.0),
+    ("automatic", "Auto-update", 100.0),
 ];
 
 /// The Install tab's columns, in order, by identifier, with their titles and
@@ -181,6 +185,27 @@ define_class!(
             let button = sender.and_then(|sender| sender.downcast_ref::<NSButton>());
             if let (Some(packages), Some(button)) = (self.packages(), button) {
                 packages.tick(button);
+            }
+        }
+
+        // SAFETY: as for `tick:`. Only the Show All checkbox sends this.
+        #[unsafe(method(showAll:))]
+        fn show_all(&self, _sender: Option<&AnyObject>) {
+            if let Some(inner) = self.packages() {
+                let before = inner.model.borrow().roots();
+                inner.model.borrow_mut().show_all = inner.views.show_all.state() == NSControlStateValueOn;
+                inner.views.outline.reloadData();
+                inner.expand_new_groups(&before);
+                inner.prune_items();
+                inner.render();
+            }
+        }
+
+        // SAFETY: as for `tick:`. Only package preference boxes send this.
+        #[unsafe(method(preference:))]
+        fn preference(&self, sender: Option<&AnyObject>) {
+            if let (Some(inner), Some(button)) = (self.packages(), sender.and_then(|s| s.downcast_ref::<NSButton>())) {
+                Packages(inner).preference(button);
             }
         }
 
@@ -349,6 +374,7 @@ struct Views {
     window: Retained<NSWindow>,
     /// The segmented control that chooses the tab.
     tabs: Retained<NSSegmentedControl>,
+    show_all: Retained<NSButton>,
     /// The Upgrade tab's outline view.
     outline: Retained<NSOutlineView>,
     /// The scroll view around the Upgrade tab's tree.
@@ -398,6 +424,8 @@ struct Inner {
     reply: Box<dyn Fn(bool)>,
     /// When the list shown was checked.
     listed: Cell<Option<SystemTime>>,
+    config_file: std::cell::OnceCell<std::path::PathBuf>,
+    pending_auto: RefCell<Option<Key>>,
 }
 
 impl Packages {
@@ -435,6 +463,8 @@ impl Packages {
                 quit: Box::new(quit),
                 reply: Box::new(reply),
                 listed: Cell::new(None),
+                config_file: Default::default(),
+                pending_auto: Default::default(),
             }
         });
         for outline in [&inner.views.outline, &inner.views.results_outline] {
@@ -459,24 +489,132 @@ impl Packages {
         self.0.choose(tab);
     }
 
+    pub fn set_config_file(&self, path: &std::path::Path) {
+        self.0
+            .config_file
+            .set(path.to_owned())
+            .expect("one config per window");
+    }
+
+    fn preference(&self, sender: &NSButton) {
+        let inner = &self.0;
+        let outline = &inner.views.outline;
+        let row = outline.rowForView(sender);
+        if row < 0 || !inner.model.borrow().controls().ticks {
+            return;
+        }
+        let path = TreeItem::path_of(outline.itemAtRow(row).as_deref());
+        let Some(Node::Package(key, _)) = path.last() else {
+            return;
+        };
+        let automatic = sender.tag() == 1;
+        let enabled = sender.state() == NSControlStateValueOn;
+        if !automatic || !enabled {
+            self.save_preference(key, automatic, enabled);
+            return;
+        }
+        sender.setState(state(false));
+        inner.pending_auto.replace(Some(key.clone()));
+        let alert = NSAlert::new(inner.mtm);
+        alert.setMessageText(&NSString::from_str(&format!(
+            "Automatically upgrade {}?",
+            key.name
+        )));
+        alert.setInformativeText(ns_string!("After checks, Brew Manager will upgrade this package without asking again. Homebrew may also change related packages or ask for a password. Clear Auto-update to stop."));
+        alert.addButtonWithTitle(ns_string!("Enable Auto-update"));
+        alert.addButtonWithTitle(ns_string!("Cancel"));
+        let weak = Rc::downgrade(inner);
+        self.present(alert, move |response| {
+            if let Some(inner) = weak.upgrade() {
+                Self(inner).answer_auto(response == NSAlertFirstButtonReturn);
+            }
+        });
+    }
+
+    pub fn answer_auto(&self, yes: bool) {
+        if let Some(key) = self.0.pending_auto.take() {
+            self.0.sheet.take();
+            if yes {
+                self.save_preference(&key, true, true);
+            }
+        }
+    }
+
+    fn save_preference(&self, key: &Key, automatic: bool, enabled: bool) {
+        let inner = &self.0;
+        let Some(path) = inner.config_file.get() else {
+            return;
+        };
+        let saved = Rules::load(path).and_then(|mut rules| {
+            let keys = if automatic {
+                &mut rules.automatic
+            } else {
+                &mut rules.ignored
+            };
+            if enabled {
+                keys.insert(key.clone());
+            } else {
+                keys.remove(key);
+            }
+            rules.save(path)?;
+            Ok(rules)
+        });
+        match saved {
+            Ok(rules) => {
+                inner.model.borrow_mut().rules = rules;
+                let _ = inner.inputs.send(Input::CheckNow(SystemTime::now()));
+            }
+            Err(error) => {
+                super::log(&error);
+                let alert =
+                    super::menu::alert("Could not save package settings", &error, inner.mtm);
+                let weak = Rc::downgrade(inner);
+                self.present(alert, move |_| {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.sheet.take();
+                    }
+                });
+            }
+        }
+        inner.views.outline.reloadData();
+        inner.prune_items();
+    }
+
     /// A new status: the list of a new good check replaces the tree.
     pub fn set_status(&self, status: &Status) {
         let inner = &self.0;
-        let Some(good) = &status.last_good else {
-            return;
-        };
-        if inner.listed.get() == Some(good.at) {
+        let at = status.last_good.as_ref().map(|good| good.at);
+        let fresh = inner.listed.get() != at;
+        if !fresh && (status.running || inner.model.borrow().rules == status.rules) {
             return;
         }
-        inner.listed.set(Some(good.at));
+        inner.listed.set(at);
         let roots_before = inner.model.borrow().roots();
-        inner
-            .model
-            .borrow_mut()
-            .set_list(&good.packages, &good.relations);
+        inner.model.borrow_mut().rules.clone_from(&status.rules);
+        if let Some(good) = &status.last_good {
+            inner
+                .model
+                .borrow_mut()
+                .set_list(&good.packages, &good.relations);
+        }
         inner.views.outline.reloadData();
         inner.expand_new_groups(&roots_before);
         inner.prune_items();
+        if let Some(at) = at
+            && fresh
+            && !status.running
+            && status.failure.is_none()
+            && status.changing.is_none()
+            && inner.sheet.borrow().is_none()
+            && inner.config_file.get().is_some()
+        {
+            let due = inner.model.borrow_mut().automatic();
+            match due {
+                Ok(Some(request)) => self.run(request, Some(at)),
+                Ok(None) => {}
+                Err(error) => super::log(&error),
+            }
+        }
         inner.render();
     }
 
@@ -517,16 +655,25 @@ impl Packages {
         if yes {
             let request = inner.model.borrow_mut().confirm();
             if let Some(request) = request {
-                let stopper = Stopper::default();
-                inner.stopper.replace(Some(stopper.clone()));
-                inner.views.output.setString(ns_string!(""));
-                // Fails only once the worker has ended, as the app does.
-                let _ = inner.inputs.send(Input::Run(request, stopper));
+                self.run(request, None);
             }
         } else {
             inner.model.borrow_mut().cancel();
         }
         inner.render();
+    }
+
+    fn run(&self, request: Request, automatic: Option<SystemTime>) {
+        let inner = &self.0;
+        let stopper = Stopper::default();
+        inner.stopper.replace(Some(stopper.clone()));
+        inner.views.output.setString(ns_string!(""));
+        let input = match automatic {
+            Some(at) => Input::Automatic(request, stopper, at),
+            None => Input::Run(request, stopper),
+        };
+        // Fails only once the worker has ended, as the app does.
+        let _ = inner.inputs.send(input);
     }
 
     /// A line of the run's output.
@@ -723,6 +870,10 @@ impl Packages {
         &self.0.views.tabs
     }
 
+    pub fn show_all(&self) -> &NSButton {
+        &self.0.views.show_all
+    }
+
     /// The Upgrade tab's outline view.
     pub fn outline(&self) -> &NSOutlineView {
         &self.0.views.outline
@@ -911,6 +1062,34 @@ impl Inner {
         match column {
             "installed" => label(&row.installed, self.mtm),
             "available" => label(&row.available, self.mtm),
+            "ignore" | "automatic" => {
+                let Some(Node::Package(key, _)) = path.last() else {
+                    return label("", self.mtm);
+                };
+                let automatic = column == "automatic";
+                let keys = if automatic {
+                    &model.rules.automatic
+                } else {
+                    &model.rules.ignored
+                };
+                let on = keys.contains(key);
+                if !on && !matches!(row.tick, Tick::Box(_)) && model.current_version(key).is_none()
+                {
+                    return label("", self.mtm);
+                }
+                let view = checkbox(
+                    "",
+                    on,
+                    model.controls().ticks && self.config_file.get().is_some(),
+                    target,
+                    sel!(preference:),
+                    self.mtm,
+                );
+                view.downcast_ref::<NSButton>()
+                    .expect("checkbox")
+                    .setTag(NSInteger::from(automatic));
+                view
+            }
             _ => match row.tick {
                 Tick::Box(on) => checkbox(
                     &row.title,
@@ -1157,6 +1336,8 @@ impl Inner {
         let upgrade_list = controls.list && tab == Tab::Upgrade;
         let install_list = controls.list && tab == Tab::Install;
         views.tree.setHidden(!upgrade_list);
+        views.show_all.setHidden(!upgrade_list);
+        views.show_all.setEnabled(controls.ticks);
         views.search_field.setHidden(!install_list);
         views.results.setHidden(!install_list);
         views.output_area.setHidden(controls.list);
@@ -1178,6 +1359,15 @@ impl Inner {
     fn render_ticks(&self, outline: &NSOutlineView, enabled: bool) {
         let found = self.lists_found(outline);
         for row in 0..outline.numberOfRows() {
+            if !found {
+                for column in [3, 4] {
+                    if let Some(view) = outline.viewAtColumn_row_makeIfNecessary(column, row, false)
+                        && let Some(button) = view.downcast_ref::<NSButton>()
+                    {
+                        button.setEnabled(enabled && self.config_file.get().is_some());
+                    }
+                }
+            }
             let view = outline.viewAtColumn_row_makeIfNecessary(0, row, false);
             let Some(button) = view.as_deref().and_then(|v| v.downcast_ref::<NSButton>()) else {
                 continue;
@@ -1229,6 +1419,14 @@ impl Views {
                 | NSAutoresizingMaskOptions::ViewMinYMargin,
         );
         content.addSubview(&tabs);
+        let show_all = checkbox_button("Show All", target, sel!(showAll:), mtm);
+        show_all.sizeToFit();
+        show_all.setFrameOrigin(NSPoint::new(
+            margin,
+            height - margin - (size.height + show_all.frame().size.height) / 2.0,
+        ));
+        show_all.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        content.addSubview(&show_all);
 
         // Under it, the tab's list or the run's output.
         let top = height - margin - size.height - gap;
@@ -1239,6 +1437,7 @@ impl Views {
         );
 
         let (outline, tree) = outline_in(&COLUMNS, main, mtm);
+        tree.setHasHorizontalScroller(true);
         content.addSubview(&tree);
 
         // The Install tab: the search field along the top, the list under
@@ -1329,6 +1528,7 @@ impl Views {
         Self {
             window,
             tabs,
+            show_all,
             outline,
             tree,
             search_field,
@@ -1556,20 +1756,29 @@ fn checkbox(
     action: Sel,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
-    // SAFETY: `Target` implements `tick:` and `tickFound:`, the actions the
+    let button = checkbox_button(title, target, action, mtm);
+    button.setState(state(on));
+    button.setEnabled(enabled);
+    Retained::into_super(Retained::into_super(button))
+}
+
+fn checkbox_button(
+    title: &str,
+    target: &Target,
+    action: Sel,
+    mtm: MainThreadMarker,
+) -> Retained<NSButton> {
+    // SAFETY: `Target` implements `tick:`, `showAll:`, `preference:` and `tickFound:`, the actions the
     // window gives its tick boxes, with a control action's signature, and
     // the window keeps the target while its rows exist.
-    let button = unsafe {
+    unsafe {
         NSButton::checkboxWithTitle_target_action(
             &NSString::from_str(title),
             Some(target.as_ref()),
             Some(action),
             mtm,
         )
-    };
-    button.setState(state(on));
-    button.setEnabled(enabled);
-    Retained::into_super(Retained::into_super(button))
+    }
 }
 
 /// The selector `button` sends to the window's target.

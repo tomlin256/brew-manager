@@ -109,6 +109,7 @@ fn status(secs: u64, packages: Vec<Package>) -> Status {
     .expect("the info fixture");
     let relations = relations::parse(&json, &packages).expect("the fixture lists them");
     Status {
+        rules: Default::default(),
         last_good: Some(GoodCheck {
             at: SystemTime::UNIX_EPOCH + Duration::from_secs(secs),
             packages,
@@ -193,9 +194,13 @@ fn row_of(packages: &Packages, level: NSInteger, title: &str) -> NSInteger {
 
 /// Clicks the tick box of the row `row`.
 fn click_tick(packages: &Packages, row: NSInteger) {
+    click_column(packages, row, 0);
+}
+
+fn click_column(packages: &Packages, row: NSInteger, column: NSInteger) {
     let view = packages
         .outline()
-        .viewAtColumn_row_makeIfNecessary(0, row, true)
+        .viewAtColumn_row_makeIfNecessary(column, row, true)
         .expect("a cell");
     let button = view.downcast_ref::<NSButton>().expect("a tick box");
     window::click(button);
@@ -448,7 +453,10 @@ fn the_tree_follows_the_model(mtm: MainThreadMarker) {
         .iter()
         .map(|column| column.title().to_string())
         .collect();
-    assert_eq!(titles, ["Package", "Installed", "Available"]);
+    assert_eq!(
+        titles,
+        ["Package", "Installed", "Available", "Ignore", "Auto-update"]
+    );
     assert_eq!(packages.outline().numberOfRows(), 0, "no list yet");
 
     packages.set_status(&status(1, outdated()));
@@ -1599,10 +1607,107 @@ fn a_quit_with_no_run_cancels_the_running_check(mtm: MainThreadMarker) {
 /// A test: its name, and the function that panics if it fails.
 type Test = (&'static str, fn(MainThreadMarker));
 
+fn show_all_allows_preferences_but_not_upgrades_for_current_packages(mtm: MainThreadMarker) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    packages.set_config_file(&config);
+    packages.set_status(&status(1, vec![]));
+    lay_out(packages);
+    assert!(rows(packages).is_empty());
+    window::click(packages.show_all());
+    lay_out(packages);
+    let formula = row_of(packages, 1, "lz4");
+    let cask = row_of(packages, 1, "wine-stable");
+    assert!(rows(packages).iter().all(|row| row.tick.is_none()));
+    assert!(!packages.button(Button::SelectAll).isEnabled());
+    click_column(packages, formula, 3);
+    click_column(packages, cask, 4);
+    packages.answer_auto(true);
+    let rules = brew_manager::config::Rules::load(&config).unwrap();
+    assert!(rules.ignored.contains(&Key::new(Kind::Formula, "lz4")));
+    assert!(
+        rules
+            .automatic
+            .contains(&Key::new(Kind::Cask, "wine-stable"))
+    );
+    let mut checked = status(2, vec![]);
+    checked.rules = rules.clone();
+    packages.set_status(&checked);
+    assert!(
+        fixture
+            .inputs
+            .try_iter()
+            .all(|input| matches!(input, Input::CheckNow(_)))
+    );
+    window::click(packages.show_all());
+    lay_out(packages);
+    assert!(!rows(packages).iter().any(|row| row.title == "node"));
+    window::click(packages.show_all());
+    let mut next = status(3, outdated());
+    next.rules = rules;
+    packages.set_status(&next);
+    let Ok(Input::Automatic(request, _, _)) = fixture.inputs.try_recv() else {
+        panic!("expected upgrade when the cask becomes outdated")
+    };
+    assert_eq!(request.keys(), [Key::new(Kind::Cask, "wine-stable")]);
+}
+
+fn package_preferences(mtm: MainThreadMarker) {
+    use brew_manager::config::Rules;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    let fixture = fixture(mtm);
+    let packages = &fixture.packages;
+    packages.set_config_file(&config);
+    packages.set_status(&status(1, outdated()));
+    lay_out(packages);
+    let row = row_of(packages, 1, "wine-stable");
+    click_column(packages, row, 3);
+    assert!(matches!(fixture.inputs.try_recv(), Ok(Input::CheckNow(_))));
+    click_tick(packages, row);
+    assert!(packages.button(Button::Upgrade).isEnabled());
+    click_column(packages, row, 4);
+    assert!(packages.sheet().is_some());
+    packages.answer_auto(false);
+    assert!(Rules::load(&config).unwrap().automatic.is_empty());
+    click_column(packages, row, 4);
+    packages.answer_auto(true);
+    assert!(matches!(fixture.inputs.try_recv(), Ok(Input::CheckNow(_))));
+    let mut checked = status(2, outdated());
+    checked.rules = Rules::load(&config).unwrap();
+    let wine = Key::new(Kind::Cask, "wine-stable");
+    assert!(checked.rules.ignored.contains(&wine));
+    packages.set_status(&checked);
+    let Input::Automatic(request, _, _) = fixture.inputs.try_recv().unwrap() else {
+        panic!("expected automatic upgrade")
+    };
+    assert_eq!(request.keys(), [wine]);
+    packages.ran(&Ran {
+        request,
+        runs: vec![(Kind::Cask, Ended::Stopped)],
+    });
+    checked.last_good.as_mut().unwrap().at += Duration::from_secs(1);
+    packages.set_status(&checked);
+    assert!(fixture.inputs.try_recv().is_err(), "no retry loop");
+    let mut current = status(4, vec![]);
+    current.rules = checked.rules;
+    packages.set_status(&current);
+    lay_out(packages);
+    click_column(packages, row_of(packages, 1, "wine-stable (saved)"), 4);
+    assert!(Rules::load(&config).unwrap().automatic.is_empty());
+}
+
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 24] = [
+    let tests: [Test; 26] = [
+        (
+            "show_all",
+            show_all_allows_preferences_but_not_upgrades_for_current_packages,
+        ),
+        ("package_preferences", package_preferences),
         ("the_tree_follows_the_model", the_tree_follows_the_model),
         (
             "a_tick_box_ticks_its_package_everywhere",

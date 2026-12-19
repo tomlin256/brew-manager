@@ -16,6 +16,7 @@
 
 use crate::alerts::NAMES_SHOWN;
 use crate::brew::{Kind, Package};
+use crate::config::Rules;
 use crate::menu_model::version_shown;
 use crate::relations::{Key, Relations};
 use crate::request::{Ended, Plan, Ran, Request, Verb};
@@ -254,6 +255,10 @@ pub struct Window {
     tab: Tab,
     /// The outdated packages of the last good check, by kind, then name.
     packages: BTreeMap<Key, Package>,
+    pub(crate) rules: Rules,
+    pub(crate) show_all: bool,
+    attempted: BTreeMap<Key, String>,
+    automatic_run: bool,
     relations: Result<Relations, String>,
     /// The Upgrade tab's ticks: always packages in `packages`, never pinned.
     ticked: BTreeSet<Key>,
@@ -319,6 +324,10 @@ impl Default for Window {
         Self {
             tab: Tab::Upgrade,
             packages: BTreeMap::new(),
+            rules: Rules::default(),
+            show_all: false,
+            attempted: BTreeMap::new(),
+            automatic_run: false,
             relations: Ok(Relations::default()),
             ticked: BTreeSet::new(),
             finder: Finder::default(),
@@ -355,6 +364,13 @@ impl Window {
             .map(|package| (Key::of(package), package.clone()))
             .collect();
         self.relations = relations.clone();
+        self.attempted.retain(|key, version| {
+            self.rules.automatic.contains(key)
+                && self
+                    .packages
+                    .get(key)
+                    .is_some_and(|p| &p.current_version == version)
+        });
         self.ticked = self
             .ticked
             .iter()
@@ -380,6 +396,9 @@ impl Window {
                 .map(|key| Node::Package(key.clone(), Offers::Both))
                 .collect(),
             Node::Package(key, offers) => {
+                if !self.packages.contains_key(key) {
+                    return Vec::new();
+                }
                 let relations = match &self.relations {
                     Ok(relations) => relations,
                     Err(_) if *offers == Offers::Both => return vec![Node::Unknown(key.clone())],
@@ -438,7 +457,13 @@ impl Window {
                         Tick::Box(self.ticked.contains(key))
                     },
                 },
-                None => titled(key.name.clone()),
+                None => match self.current_version(key) {
+                    Some(version) => Row {
+                        installed: version_shown(key.kind, version).to_owned(),
+                        ..titled(key.name.clone())
+                    },
+                    None => titled(format!("{} (saved)", key.name)),
+                },
             },
             Node::Needs(key) => titled(format!(
                 "Needs ({})",
@@ -698,12 +723,41 @@ impl Window {
             return None;
         };
         let request = request.clone();
+        self.start(&request);
+        Some(request)
+    }
+
+    /// A recheck after a failed or stopped run must not start it again.
+    pub(crate) fn automatic(&mut self) -> Result<Option<Request>, String> {
+        if !self.browsing() || self.quitting {
+            return Ok(None);
+        }
+        let mut due = self
+            .rules
+            .automatic
+            .iter()
+            .filter(|key| self.upgradable(key) && !self.attempted.contains_key(*key))
+            .cloned()
+            .peekable();
+        if due.peek().is_none() {
+            return Ok(None);
+        }
+        let request = Request::new(Verb::Upgrade, due)?;
+        for key in request.keys() {
+            self.attempted
+                .insert(key.clone(), self.packages[&key].current_version.clone());
+        }
+        self.automatic_run = true;
+        self.start(&request);
+        Ok(Some(request))
+    }
+
+    fn start(&mut self, request: &Request) {
         self.output.clear();
         self.phase = Phase::Running {
             request: request.clone(),
             stopping: false,
         };
-        Some(request)
     }
 
     /// Cancel in the chicken box: back to the tab's list, ticks as they
@@ -753,6 +807,15 @@ impl Window {
             self.quitting = true;
         }
         self.phase = Phase::Finished(ran.clone());
+        if std::mem::take(&mut self.automatic_run) {
+            self.phase = Phase::Browsing {
+                notice: ran
+                    .runs
+                    .iter()
+                    .any(|(_, end)| *end != Ended::Finished)
+                    .then(|| finish_text(ran)),
+            };
+        }
         if ran.request.verb() != Verb::Install || self.quitting {
             return None;
         }
@@ -848,10 +911,13 @@ impl Window {
         let ticked_text = format!("{} ticked", self.ticks().len());
         match &self.phase {
             Phase::Browsing { notice } => {
-                let (status, spinner) = match (notice, self.search_status()) {
-                    (Some(notice), _) => (notice.clone(), false),
-                    (None, Some(status)) => status,
-                    (None, None) => (ticked_text, false),
+                let (status, spinner) = match (notice, self.search_status(), &self.relations) {
+                    (Some(notice), _, _) => (notice.clone(), false),
+                    (None, _, Err(error)) if self.tab == Tab::Upgrade && self.show_all => {
+                        (format!("Cannot show all: {error}"), false)
+                    }
+                    (None, Some(status), _) => status,
+                    (None, None, _) => (ticked_text, false),
                 };
                 Controls {
                     status,
@@ -975,9 +1041,37 @@ impl Window {
             .is_some_and(|package| !package.pinned)
     }
 
-    /// The packages of `kind`, by name.
+    pub(crate) fn current_version(&self, key: &Key) -> Option<&str> {
+        if !self.show_all {
+            return None;
+        }
+        self.relations
+            .as_ref()
+            .ok()?
+            .current
+            .get(key)
+            .map(String::as_str)
+    }
+
+    /// Outdated first, then current packages and any remaining saved choices.
     fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Key> {
-        self.packages.keys().filter(move |key| key.kind == kind)
+        let current = self
+            .relations
+            .as_ref()
+            .ok()
+            .filter(|_| self.show_all)
+            .into_iter()
+            .flat_map(|info| info.current.keys());
+        let saved = self
+            .rules
+            .ignored
+            .union(&self.rules.automatic)
+            .filter(|key| !self.packages.contains_key(*key) && self.current_version(key).is_none());
+        self.packages
+            .keys()
+            .chain(current)
+            .chain(saved)
+            .filter(move |key| key.kind == kind)
     }
 
     /// The packages `relation` gives for `key`, when the relations are known.

@@ -30,6 +30,7 @@ pub struct GoodCheck {
 /// The state of the checks so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
+    pub rules: crate::config::Rules,
     /// The last check that gave a result, if any has.
     pub last_good: Option<GoodCheck>,
     /// Why the last check failed, if it did. A good check clears it; the
@@ -42,6 +43,10 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn flagged(&self) -> impl Iterator<Item = &Package> {
+        self.upgradable().filter(|p| !self.rules.ignores(p))
+    }
+
     /// A check has started.
     pub fn started(&mut self) {
         self.running = true;

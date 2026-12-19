@@ -63,6 +63,7 @@ fn package(name: &str, kind: Kind, pinned: bool) -> Package {
 
 fn entries(packages: Vec<Package>) -> Vec<Entry> {
     let status = Status {
+        rules: Default::default(),
         last_good: Some(GoodCheck {
             at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
             packages,
@@ -466,18 +467,14 @@ fn the_main_menu_enables_by_validation_and_the_status_menu_as_modelled(mtm: Main
     .map(|(title, on)| (title.to_owned(), on));
     assert_eq!(enabled, expected);
 
-    // Up to date, the model disables Upgrade…, though the target answers
-    // `upgrade:`.
+    // Show All is available even when nothing is outdated.
     let status_menu = NSMenu::new(mtm);
     menu::render(&status_menu, &entries(vec![]), &target, mtm);
     status_menu.update();
     let upgrade = status_menu
         .itemWithTitle(&NSString::from_str("Upgrade…"))
         .expect("Upgrade… in the menu");
-    assert!(
-        !upgrade.isEnabled(),
-        "the status menu enabled Upgrade… itself"
-    );
+    assert!(upgrade.isEnabled(), "Upgrade… must still open for Show All");
 }
 
 /// A key press of ⌘ and `key`.

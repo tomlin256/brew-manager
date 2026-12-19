@@ -226,6 +226,8 @@ pub enum Input {
     /// Look at the clock. Only tests send ticks: with [`Clock::Wall`] the
     /// thread looks by itself.
     Tick(SystemTime),
+    /// Refresh the menu without scheduling a check.
+    ShowIgnored(bool),
     /// Check Now was chosen.
     CheckNow(SystemTime),
     /// Something changed under Homebrew's prefix.
@@ -472,6 +474,10 @@ fn run(
         };
         match received {
             Ok(Input::Tick(at)) => input_time = at,
+            Ok(Input::ShowIgnored(show)) => {
+                status.rules.show_ignored = show;
+                observer.status(&status);
+            }
             Ok(Input::CheckNow(at)) => {
                 schedule.check_now(at);
                 input_time = input_time.max(at);

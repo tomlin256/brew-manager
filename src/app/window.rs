@@ -201,6 +201,18 @@ define_class!(
             }
         }
 
+        // SAFETY: as for `tick:`. Only the Hide Ignored checkbox sends this.
+        #[unsafe(method(hideIgnored:))]
+        fn hide_ignored(&self, _sender: Option<&AnyObject>) {
+            if let Some(inner) = self.packages() {
+                let show = inner.views.hide_ignored.state() != NSControlStateValueOn;
+                Packages(inner).save_rules(|rules| {
+                    rules.show_ignored = show;
+                    Input::ShowIgnored(show)
+                });
+            }
+        }
+
         // SAFETY: as for `tick:`. Only package preference boxes send this.
         #[unsafe(method(preference:))]
         fn preference(&self, sender: Option<&AnyObject>) {
@@ -375,6 +387,7 @@ struct Views {
     /// The segmented control that chooses the tab.
     tabs: Retained<NSSegmentedControl>,
     show_all: Retained<NSButton>,
+    hide_ignored: Retained<NSButton>,
     /// The Upgrade tab's outline view.
     outline: Retained<NSOutlineView>,
     /// The scroll view around the Upgrade tab's tree.
@@ -541,11 +554,7 @@ impl Packages {
     }
 
     fn save_preference(&self, key: &Key, automatic: bool, enabled: bool) {
-        let inner = &self.0;
-        let Some(path) = inner.config_file.get() else {
-            return;
-        };
-        let saved = Rules::load(path).and_then(|mut rules| {
+        self.save_rules(|rules| {
             let keys = if automatic {
                 &mut rules.automatic
             } else {
@@ -556,13 +565,25 @@ impl Packages {
             } else {
                 keys.remove(key);
             }
+            Input::CheckNow(SystemTime::now())
+        });
+    }
+
+    fn save_rules(&self, change: impl FnOnce(&mut Rules) -> Input) {
+        let inner = &self.0;
+        let Some(path) = inner.config_file.get() else {
+            return;
+        };
+        let before = inner.model.borrow().roots();
+        let saved = Rules::load(path).and_then(|mut rules| {
+            let input = change(&mut rules);
             rules.save(path)?;
-            Ok(rules)
+            Ok((rules, input))
         });
         match saved {
-            Ok(rules) => {
-                inner.model.borrow_mut().rules = rules;
-                let _ = inner.inputs.send(Input::CheckNow(SystemTime::now()));
+            Ok((rules, input)) => {
+                inner.model.borrow_mut().set_rules(rules);
+                let _ = inner.inputs.send(input);
             }
             Err(error) => {
                 super::log(&error);
@@ -577,7 +598,9 @@ impl Packages {
             }
         }
         inner.views.outline.reloadData();
+        inner.expand_new_groups(&before);
         inner.prune_items();
+        inner.render();
     }
 
     /// A new status: the list of a new good check replaces the tree.
@@ -590,7 +613,7 @@ impl Packages {
         }
         inner.listed.set(at);
         let roots_before = inner.model.borrow().roots();
-        inner.model.borrow_mut().rules.clone_from(&status.rules);
+        inner.model.borrow_mut().set_rules(status.rules.clone());
         if let Some(good) = &status.last_good {
             inner
                 .model
@@ -872,6 +895,10 @@ impl Packages {
 
     pub fn show_all(&self) -> &NSButton {
         &self.0.views.show_all
+    }
+
+    pub fn hide_ignored(&self) -> &NSButton {
+        &self.0.views.hide_ignored
     }
 
     /// The Upgrade tab's outline view.
@@ -1338,6 +1365,11 @@ impl Inner {
         views.tree.setHidden(!upgrade_list);
         views.show_all.setHidden(!upgrade_list);
         views.show_all.setEnabled(controls.ticks);
+        views.hide_ignored.setHidden(!upgrade_list);
+        views.hide_ignored.setEnabled(controls.ticks);
+        views
+            .hide_ignored
+            .setState(state(!self.model.borrow().rules.show_ignored));
         views.search_field.setHidden(!install_list);
         views.results.setHidden(!install_list);
         views.output_area.setHidden(controls.list);
@@ -1427,6 +1459,16 @@ impl Views {
         ));
         show_all.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         content.addSubview(&show_all);
+        let hide_ignored = checkbox_button("Hide Ignored", target, sel!(hideIgnored:), mtm);
+        hide_ignored.sizeToFit();
+        hide_ignored.setFrameOrigin(NSPoint::new(
+            width - margin - hide_ignored.frame().size.width,
+            show_all.frame().origin.y,
+        ));
+        hide_ignored.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        content.addSubview(&hide_ignored);
 
         // Under it, the tab's list or the run's output.
         let top = height - margin - size.height - gap;
@@ -1529,6 +1571,7 @@ impl Views {
             window,
             tabs,
             show_all,
+            hide_ignored,
             outline,
             tree,
             search_field,
@@ -1768,7 +1811,7 @@ fn checkbox_button(
     action: Sel,
     mtm: MainThreadMarker,
 ) -> Retained<NSButton> {
-    // SAFETY: `Target` implements `tick:`, `showAll:`, `preference:` and `tickFound:`, the actions the
+    // SAFETY: `Target` implements `tick:`, `showAll:`, `hideIgnored:`, `preference:` and `tickFound:`, the actions the
     // window gives its tick boxes, with a control action's signature, and
     // the window keeps the target while its rows exist.
     unsafe {

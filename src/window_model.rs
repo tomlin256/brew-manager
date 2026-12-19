@@ -374,9 +374,14 @@ impl Window {
         self.ticked = self
             .ticked
             .iter()
-            .filter(|key| self.upgradable(key))
+            .filter(|key| self.manual_upgrade(key))
             .cloned()
             .collect();
+    }
+
+    pub(crate) fn set_rules(&mut self, rules: Rules) {
+        self.ticked.retain(|key| rules.visible(key));
+        self.rules = rules;
     }
 
     /// The tree's top rows: a group for each kind that has packages.
@@ -405,9 +410,9 @@ impl Window {
                     Err(_) => return Vec::new(),
                 };
                 let needs = matches!(offers, Offers::Both | Offers::Needs)
-                    && !relations.needs(key).is_empty();
+                    && relations.needs(key).iter().any(|k| self.rules.visible(k));
                 let used_by = matches!(offers, Offers::Both | Offers::UsedBy)
-                    && !relations.used_by(key).is_empty();
+                    && relations.used_by(key).iter().any(|k| self.rules.visible(k));
                 [
                     needs.then(|| Node::Needs(key.clone())),
                     used_by.then(|| Node::UsedBy(key.clone())),
@@ -620,9 +625,9 @@ impl Window {
         if self.browsing() && self.tab == Tab::Upgrade {
             self.ticked = self
                 .packages
-                .iter()
-                .filter(|(_, package)| !package.pinned)
-                .map(|(key, _)| key.clone())
+                .keys()
+                .filter(|key| self.manual_upgrade(key))
+                .cloned()
                 .collect();
             self.phase = Phase::Browsing { notice: None };
         }
@@ -995,7 +1000,7 @@ impl Window {
         let ticked = browsing && !self.ticks().is_empty();
         match self.tab {
             Tab::Upgrade => {
-                let any = browsing && self.packages.values().any(|package| !package.pinned);
+                let any = browsing && self.packages.keys().any(|key| self.manual_upgrade(key));
                 vec![
                     (Button::SelectAll, any),
                     (Button::SelectNone, ticked),
@@ -1028,13 +1033,15 @@ impl Window {
     /// Whether `key` can be ticked on the tab showing.
     fn tickable(&self, key: &Key) -> bool {
         match self.tab {
-            Tab::Upgrade => self.upgradable(key),
+            Tab::Upgrade => self.manual_upgrade(key),
             Tab::Install => self.finder.tickable(key),
         }
     }
 
-    /// Whether `key` can be ticked on the Upgrade tab: the tree holds it
-    /// and it is not pinned.
+    fn manual_upgrade(&self, key: &Key) -> bool {
+        self.rules.visible(key) && self.upgradable(key)
+    }
+
     fn upgradable(&self, key: &Key) -> bool {
         self.packages
             .get(key)
@@ -1071,7 +1078,7 @@ impl Window {
             .keys()
             .chain(current)
             .chain(saved)
-            .filter(move |key| key.kind == kind)
+            .filter(move |key| key.kind == kind && self.rules.visible(key))
     }
 
     /// The packages `relation` gives for `key`, when the relations are known.
@@ -1085,6 +1092,7 @@ impl Window {
             .map(|relations| relation(relations, key))
             .unwrap_or_default()
             .into_iter()
+            .filter(|key| self.rules.visible(key))
     }
 }
 

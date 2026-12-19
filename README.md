@@ -21,13 +21,14 @@ Closing the window hides it, and an upgrade or install carries on; Upgrade… or
 
 ## Upgrading
 
-The Upgrade tab lists the outdated formulae and casks, each with its installed and available versions and a tick box; a pinned package has none, as `brew upgrade` leaves it alone. Under a package, Needs lists the outdated packages it depends on, and Used by the outdated packages that depend on it. These are relations, not a forecast: Homebrew upgrades a dependency only when the installed one is older than the new version was built against. Select All ticks every unpinned package; Select None clears the ticks.
+The Upgrade tab lists the outdated formulae and casks, each with its installed and available versions and a tick box; a pinned package has none, as `brew upgrade` leaves it alone. Under a package, Needs lists the outdated packages it depends on, and Used by the outdated packages that depend on it. These are relations, not a forecast: Homebrew upgrades a dependency only when the installed one is older than the new version was built against. Select All ticks every visible unpinned outdated package; Select None clears the ticks.
 
 - **Show All** adds up-to-date installed formulae and casks below the outdated ones in each group. You can set Ignore and Auto-update in advance. Current packages have no upgrade tick box and Select All skips them.
-- **Ignore** leaves a package in the menu and Upgrade list, including Select All, but excludes it from the `!`, update count and notifications. For an app like Claude that updates itself, tick Ignore and leave Auto-update off. This does not pin it in Homebrew.
+- **Hide Ignored** is on by default and remembered across restarts. It hides ignored packages from the menu and Upgrade tab, even with Show All on, and clears their manual upgrade ticks. Turn it off to see them, upgrade them manually or clear Ignore.
+- **Ignore** excludes a package from the `!`, update count and notifications. For an app like Claude that updates itself, tick Ignore and leave Auto-update off. This does not pin it in Homebrew.
 - **Auto-update** asks once per package. After a successful check while the window is idle, Brew Manager runs `brew upgrade --yes` for opted-in, outdated, unpinned names only, without another preview or confirmation. Homebrew may change related packages or ask for a password. Stop and Quit work as for manual upgrades. A failed or stopped automatic run isn't retried for the same available version during that session; you can still upgrade manually. `--check-once` never upgrades anything.
 
-The two choices are independent and apply separately to formulae and casks. Changing either starts a check. Upgrade… stays enabled while you have saved choices. Packages no longer reported as outdated appear as “(saved)” with no manual upgrade box, so you can clear their choices.
+Ignore and Auto-update are independent and apply separately to formulae and casks. Changing either starts a check. Hide Ignored does not affect Auto-update. Upgrade… stays enabled while you have saved choices. Packages no longer reported as outdated appear as “(saved)” with no manual upgrade box, so you can clear their choices.
 
 Upgrade… in the window asks Homebrew what it would do for the ticked packages (`brew upgrade --dry-run`), and shows Homebrew's answer, as it printed it, in a confirmation with Upgrade and Cancel. Homebrew can bring along packages the ticked ones need and packages that use them, and an upgrade cannot be undone: read the list before you choose Upgrade.
 
@@ -155,7 +156,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 | Path | Holds |
 |---|---|
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one, or once you choose Settings…, which makes it |
-| `~/Library/Application Support/brew-manager/config.toml.packages.json` | Ignore and Auto-update choices, saved beside the config with `.packages.json` appended to its name |
+| `~/Library/Application Support/brew-manager/config.toml.packages.json` | Ignore, Auto-update and Hide Ignored choices, saved beside the config with `.packages.json` appended to its name |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
 | `~/Library/Logs/brew-manager.log` | a line for each check, each search ("brew search -- fire: 6 formulae, 16 casks", or why it failed), and each `brew upgrade` and `brew install` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. A line it cannot write, as on a full disk, is dropped, and the app goes on. Run from a terminal, the app logs there, and its menu has no Open Log |
 

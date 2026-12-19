@@ -2,7 +2,7 @@
 
 Closes [#2](https://github.com/tomlin256/brew-manager/issues/2).
 
-Status: approved 2026-12-08 with each decision as recommended; in progress. Deviations are under Outcome.
+Status: the image and release workflow are shipped; the remaining follow-ups are under Outcome.
 
 ## Goal
 
@@ -191,6 +191,12 @@ Not in this plan: notarization (decision 1); an Open at Login item in the menu (
 ## Outcome
 
 Filled in as the steps land.
+
+Since the entries below were written:
+
+- The [v0.2.0 release](https://github.com/tomlin256/brew-manager/releases/tag/v0.2.0) carries `Brew-Manager-0.2.0-arm64.dmg`. Its [release run](https://github.com/tomlin256/brew-manager/actions/runs/50301612889) succeeded on its second attempt, attached the image and published the cask. Later releases carry images too.
+- The README now explains **Open Anyway**. The [cask trial](homebrew-cask.md#outcome) recorded the Gatekeeper warning and a successful first open of the quarantined app. The separate browser-download check in step 4, including the log check, was not recorded here; nor was a manual inspection of the v0.2.0 release image.
+- Follow-up issues for Developer ID signing and notarization, and for an Open at Login menu item using `SMAppService`, are still to be opened.
 
 | Step | Commit | Deviation from the plan above |
 |---|---|---|

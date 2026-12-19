@@ -29,6 +29,7 @@
 //! ```
 
 use crate::brew::{Kind, Package};
+use crate::relations::Key;
 use crate::request::Verb;
 use crate::status::Status;
 use std::time::SystemTime;
@@ -235,9 +236,13 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
 
     entries.push(Entry::Separator);
     if let Some(good) = &status.last_good {
+        let before = entries.len();
         for (kind, plural) in [(Kind::Formula, "Formulae"), (Kind::Cask, "Casks")] {
-            let mut packages: Vec<&Package> =
-                good.packages.iter().filter(|p| p.kind == kind).collect();
+            let mut packages: Vec<&Package> = good
+                .packages
+                .iter()
+                .filter(|p| p.kind == kind && status.rules.visible(&Key::of(p)))
+                .collect();
             if packages.is_empty() {
                 continue;
             }
@@ -255,7 +260,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
             let title = format!("{plural} ({})", packages.len());
             entries.push(Entry::Item(Item::submenu(title, rows)));
         }
-        if !good.packages.is_empty() {
+        if entries.len() != before {
             entries.push(Entry::Separator);
         }
     }
@@ -841,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_updates_stay_available_without_a_badge() {
+    fn ignored_updates_are_hidden_by_default_and_never_badged() {
         let mut status = good(
             vec![package("claude", Kind::Cask, "1", "2", false)],
             at(10, 31),
@@ -855,7 +860,11 @@ mod tests {
         assert!(item(&entries, "Upgrade…").enabled);
         let text = to_text(&entries);
         assert!(text.contains("Up to date"));
-        assert!(text.contains("claude 1 → 2 (ignored)"));
+        assert!(!text.contains("Casks"));
+        assert_eq!(titles(&entries)[3], "Upgrade…");
+        status.rules.show_ignored = true;
+        assert_eq!(icon(&status).badge, "");
+        assert!(to_text(&menu(&status)).contains("claude 1 → 2 (ignored)"));
     }
 
     #[test]

@@ -46,9 +46,15 @@ pub const CURLY_QUOTES_LINE: &str = "curly quotes (‘ ’ “ ”) are not quot
 pub struct Rules {
     pub ignored: BTreeSet<Key>,
     pub automatic: BTreeSet<Key>,
+    #[serde(default)]
+    pub show_ignored: bool,
 }
 
 impl Rules {
+    pub fn visible(&self, key: &Key) -> bool {
+        self.show_ignored || !self.ignored.contains(key)
+    }
+
     pub fn ignores(&self, package: &Package) -> bool {
         !self.ignored.is_empty() && self.ignored.contains(&Key::of(package))
     }

@@ -20,8 +20,7 @@
 //! Formulae (73)                ▸   ada-url 4.0.0_1 → 4.1.1_1, …
 //! Casks (3)                    ▸   claude 1.9659.2 → 18.35363.2, …
 //! ──────────────
-//! Upgrade…                    ⌘U   enabled while an unpinned package is
-//!                                  outdated or an upgrade or install runs
+//! Upgrade…                    ⌘U   enabled after a good check for Show All
 //! Install…                    ⌘I   always enabled
 //! Check Now                   ⌘R
 //! Open Log                    ⌘L   only while the app writes its log file
@@ -183,7 +182,7 @@ pub fn icon(status: &Status) -> Icon {
             symbol: SYMBOL,
             badge: "?",
         }
-    } else if status.upgradable().next().is_some() {
+    } else if status.flagged().next().is_some() {
         Icon {
             symbol: SYMBOL_UPDATES,
             badge: "!",
@@ -213,7 +212,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
             ));
             lines.for_each(&mut info);
         }
-        (None, Some(_)) => match status.upgradable().count() {
+        (None, Some(_)) => match status.flagged().count() {
             0 => info("Up to date"),
             1 => info("1 update available"),
             count => info(&format!("{count} updates available")),
@@ -245,7 +244,13 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
             packages.sort_by(|a, b| a.name.cmp(&b.name));
             let rows = packages
                 .iter()
-                .map(|package| Entry::Item(Item::info(row(package))))
+                .map(|package| {
+                    let mut text = row(package);
+                    if status.rules.ignores(package) {
+                        text.push_str(" (ignored)");
+                    }
+                    Entry::Item(Item::info(text))
+                })
                 .collect();
             let title = format!("{plural} ({})", packages.len());
             entries.push(Entry::Item(Item::submenu(title, rows)));
@@ -255,7 +260,10 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         }
     }
     let mut upgrade = Item::action("Upgrade…", Action::Upgrade, 'u');
-    upgrade.enabled = status.changing.is_some() || status.upgradable().next().is_some();
+    upgrade.enabled = status.changing.is_some()
+        || status.last_good.is_some()
+        || !status.rules.ignored.is_empty()
+        || !status.rules.automatic.is_empty();
     entries.push(Entry::Item(upgrade));
     entries.push(Entry::Item(Item::action("Install…", Action::Install, 'i')));
     entries.push(Entry::Item(Item::action(
@@ -459,6 +467,7 @@ mod tests {
 
     fn good(packages: Vec<Package>, at: SystemTime) -> Status {
         Status {
+            rules: Default::default(),
             last_good: Some(GoodCheck {
                 at,
                 packages,
@@ -832,7 +841,25 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_is_enabled_while_an_unpinned_package_is_outdated_or_a_run_goes_on() {
+    fn ignored_updates_stay_available_without_a_badge() {
+        let mut status = good(
+            vec![package("claude", Kind::Cask, "1", "2", false)],
+            at(10, 31),
+        );
+        status
+            .rules
+            .ignored
+            .insert(crate::relations::Key::new(Kind::Cask, "claude"));
+        assert_eq!(icon(&status).badge, "");
+        let entries = menu(&status);
+        assert!(item(&entries, "Upgrade…").enabled);
+        let text = to_text(&entries);
+        assert!(text.contains("Up to date"));
+        assert!(text.contains("claude 1 → 2 (ignored)"));
+    }
+
+    #[test]
+    fn upgrade_is_enabled_after_a_check_even_when_everything_is_current() {
         let upgrade = |status: &Status| {
             let entries = menu(status);
             let upgrade = item(&entries, "Upgrade…");
@@ -844,8 +871,8 @@ mod tests {
         };
         assert!(upgrade(&good(mixed(), at(10, 31))));
         let pinned = vec![package("wget", Kind::Formula, "1", "2", true)];
-        assert!(!upgrade(&good(pinned, at(10, 31))));
-        assert!(!upgrade(&good(vec![], at(10, 31))));
+        assert!(upgrade(&good(pinned, at(10, 31))));
+        assert!(upgrade(&good(vec![], at(10, 31))));
         assert!(!upgrade(&Status::default()), "before any check");
         for verb in [Verb::Upgrade, Verb::Install] {
             let running = Status {

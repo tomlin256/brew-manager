@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// A package, by its kind and its name as `brew outdated` gives it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, Deserialize)]
 pub struct Key {
     pub kind: Kind,
     pub name: String,
@@ -47,6 +47,8 @@ impl Key {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Relations {
     needs: BTreeMap<Key, BTreeSet<Key>>,
+    /// Installed packages not reported by `brew outdated`, for Show All.
+    pub current: BTreeMap<Key, String>,
 }
 
 impl Relations {
@@ -84,13 +86,22 @@ struct Info {
 struct FormulaInfo {
     name: String,
     full_name: String,
+    linked_keg: Option<String>,
+    #[serde(default)]
+    installed: Vec<Keg>,
     dependencies: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Keg {
+    version: String,
 }
 
 #[derive(Deserialize)]
 struct CaskInfo {
     token: String,
     full_token: String,
+    installed: Option<String>,
     depends_on: DependsOn,
 }
 
@@ -119,12 +130,21 @@ pub fn parse(json: &str, outdated: &[Package]) -> Result<Relations, String> {
     // the names each of them depends on.
     let mut names: HashMap<(Kind, &str), &Key> = HashMap::new();
     let mut deps: Vec<(&Key, Vec<(Kind, &str)>)> = Vec::new();
+    let mut relations = Relations::default();
     for formula in &info.formulae {
         let both = [formula.name.as_str(), formula.full_name.as_str()];
         let Some(key) = both
             .iter()
             .find_map(|name| wanted.get(&(Kind::Formula, *name)))
         else {
+            let version = formula
+                .linked_keg
+                .as_ref()
+                .or_else(|| formula.installed.last().map(|keg| &keg.version));
+            relations.current.insert(
+                Key::new(Kind::Formula, &formula.full_name),
+                version.cloned().unwrap_or_default(),
+            );
             continue;
         };
         for name in both {
@@ -142,6 +162,11 @@ pub fn parse(json: &str, outdated: &[Package]) -> Result<Relations, String> {
             .iter()
             .find_map(|name| wanted.get(&(Kind::Cask, *name)))
         else {
+            // `brew outdated` uses a cask's token, but a formula's full name.
+            relations.current.insert(
+                Key::new(Kind::Cask, &cask.token),
+                cask.installed.clone().unwrap_or_default(),
+            );
             continue;
         };
         for name in both {
@@ -173,7 +198,6 @@ pub fn parse(json: &str, outdated: &[Package]) -> Result<Relations, String> {
             missing.name
         ));
     }
-    let mut relations = Relations::default();
     for (key, on) in deps {
         let needs: BTreeSet<Key> = on
             .iter()
@@ -303,8 +327,19 @@ mod tests {
     }
 
     #[test]
-    fn nothing_outdated_has_no_relations() {
-        assert_eq!(parse(&fixture(), &[]), Ok(Relations::default()));
+    fn nothing_outdated_still_lists_installed_names_and_versions() {
+        let relations = parse(&fixture(), &[]).unwrap();
+        assert!(relations.needs.is_empty());
+        assert_eq!(relations.current[&formula("lz4")], "1.10.0");
+        assert!(
+            relations
+                .current
+                .contains_key(&formula("example/tools/ferry"))
+        );
+        assert_eq!(
+            relations.current[&Key::new(Kind::Cask, "wine-stable")],
+            "10.0_3"
+        );
     }
 
     #[test]

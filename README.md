@@ -1,17 +1,17 @@
 # Brew Manager
 
-A macOS menu bar app that tells you when Homebrew packages can be upgraded, upgrades the ones you choose, and installs the ones you find. It runs `brew outdated` on a schedule, shows a `!` beside its menu bar icon while any formula or cask is outdated, lists them in its menu, and posts a notification when packages become outdated. Its window's Upgrade tab lists them as a tree, with what each needs and what uses it: tick packages, confirm what Homebrew says it would do, and it runs `brew upgrade` for them. Its Install tab searches Homebrew's formulae and casks: tick the ones you want, confirm, and it runs `brew install` for them. It changes your install only then, and only through `brew upgrade` and `brew install`, which, as Homebrew does, can also install or upgrade packages the ticked ones need, upgrade packages that use them, and remove old versions. It never uninstalls a package.
+A macOS menu bar app that runs `brew outdated` on a schedule, lists outdated packages in its menu and notifies you about updates. Its Upgrade tab shows what each package needs and what uses it. Choose packages to upgrade manually, ignore their alerts, or opt individual packages into automatic upgrades. Its Install tab searches Homebrew's formulae and casks for packages to install. Brew Manager changes your install only through `brew upgrade` and `brew install`, which can also install or upgrade dependencies, upgrade packages that use them, and remove old versions. It never uninstalls a package.
 
 ## What it shows
 
 | State | Icon | Beside it | Menu header |
 |---|---|---|---|
 | No result yet | `shippingbox` | | Checking… |
-| Up to date, or only pinned packages outdated | `shippingbox` | | Up to date |
-| Unpinned packages outdated | `shippingbox.fill` | `!` | 76 updates available |
+| Up to date, or only pinned or ignored packages outdated | `shippingbox` | | Up to date |
+| Updates not pinned or ignored | `shippingbox.fill` | `!` | 76 updates available |
 | Last check failed | `shippingbox` | `?` | Check failed: *reason* |
 
-Below the header come the time of the last good check ("Upgrading…" while an upgrade runs, "Installing…" while an install runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the window on its Upgrade tab, and is enabled while an unpinned package is outdated or an upgrade or install runs; Install… (⌘I) opens it on its Install tab, ready to search; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Settings… (⌘,) opens the config (see [Config](#config)) in a text editor, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade or install runs, and so do a logout, a restart, a shutdown and Quit in Activity Monitor.
+Below the header come the time of the last good check ("Upgrading…" while an upgrade runs, "Installing…" while an install runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the window on its Upgrade tab even when everything is up to date; Install… (⌘I) opens it on its Install tab, ready to search; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Settings… (⌘,) opens the config (see [Config](#config)) in a text editor, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade or install runs, and so do a logout, a restart, a shutdown and Quit in Activity Monitor.
 
 ## The window
 
@@ -22,6 +22,12 @@ Closing the window hides it, and an upgrade or install carries on; Upgrade… or
 ## Upgrading
 
 The Upgrade tab lists the outdated formulae and casks, each with its installed and available versions and a tick box; a pinned package has none, as `brew upgrade` leaves it alone. Under a package, Needs lists the outdated packages it depends on, and Used by the outdated packages that depend on it. These are relations, not a forecast: Homebrew upgrades a dependency only when the installed one is older than the new version was built against. Select All ticks every unpinned package; Select None clears the ticks.
+
+- **Show All** adds up-to-date installed formulae and casks below the outdated ones in each group. You can set Ignore and Auto-update in advance. Current packages have no upgrade tick box and Select All skips them.
+- **Ignore** leaves a package in the menu and Upgrade list, including Select All, but excludes it from the `!`, update count and notifications. For an app like Claude that updates itself, tick Ignore and leave Auto-update off. This does not pin it in Homebrew.
+- **Auto-update** asks once per package. After a successful check while the window is idle, Brew Manager runs `brew upgrade --yes` for opted-in, outdated, unpinned names only, without another preview or confirmation. Homebrew may change related packages or ask for a password. Stop and Quit work as for manual upgrades. A failed or stopped automatic run isn't retried for the same available version during that session; you can still upgrade manually. `--check-once` never upgrades anything.
+
+The two choices are independent and apply separately to formulae and casks. Changing either starts a check. Upgrade… stays enabled while you have saved choices. Packages no longer reported as outdated appear as “(saved)” with no manual upgrade box, so you can clear their choices.
 
 Upgrade… in the window asks Homebrew what it would do for the ticked packages (`brew upgrade --dry-run`), and shows Homebrew's answer, as it printed it, in a confirmation with Upgrade and Cancel. Homebrew can bring along packages the ticked ones need and packages that use them, and an upgrade cannot be undone: read the list before you choose Upgrade.
 
@@ -53,14 +59,14 @@ Some casks need an administrator's password to upgrade or install, Docker Deskto
 
 `brew` by absolute path: `brew_path` from the config, else `/opt/homebrew/bin/brew`, else `/usr/local/bin/brew`. Each run has a session of its own and no terminal, and the app runs one at a time.
 
-- A check: `brew outdated --json=v2`, under Homebrew's own update rules, so it refreshes Homebrew's package data when that is older than 450 s (about 4 MB to download), and once a day Homebrew updates itself. When it finds outdated packages, it then runs `brew info --json=v2 --installed` for their dependencies; if that fails, the check keeps its packages, and the Upgrade tab shows why in place of the dependencies. A check still running after 5 min is stopped and fails.
+- A check: `brew outdated --json=v2`, under Homebrew's own update rules, so it refreshes Homebrew's package data when that is older than 450 s (about 4 MB to download), and once a day Homebrew updates itself. It then runs `brew info --json=v2 --installed` for Show All and dependencies; if that fails, the check keeps its outdated packages, and the Upgrade tab shows why. A check still running after 5 min is stopped and fails.
 - A search: `brew search -- <text>`. When it finds packages of one kind only, `brew search --formula -- <text>` tells which. Then `brew info --json=v2 --formula <formulae>` and `brew info --json=v2 --cask <casks>`, for the first 100 of each kind, each only when it found some. Each runs with `HOMEBREW_NO_AUTO_UPDATE=1`, so it neither updates Homebrew nor refreshes its package data unless that is missing, under the 5 min limit. A search that starts while a check runs waits for it.
 - The confirmation: `brew upgrade --dry-run --formula <ticked formulae>`, then `brew upgrade --dry-run --cask <ticked casks>`, each only when something of its kind is ticked, under the same update rules as a check and its 5 min limit, with `HOMEBREW_NO_ENV_HINTS=1`. On the Install tab, `brew install --dry-run` the same way.
 - The upgrade: `brew upgrade --yes --formula <ticked formulae>`, then `brew upgrade --yes --cask <ticked casks>`, the casks even when the formulae failed, with no time limit. It runs with `HOMEBREW_NO_AUTO_UPDATE=1`, so Homebrew works from the package data the confirmation used, `HOMEBREW_NO_ENV_HINTS=1`, and `SUDO_ASKPASS` set to the helper (above). The install: `brew install --yes` the same way.
 
 ## Notifications
 
-When a check finds packages outdated at versions it has not reported before, it posts one notification, such as "3 Homebrew updates: wget, node, firefox": up to three names, then "and N more". A pinned package is never reported. The packages reported are kept in `state.json`, so a restart does not report them again.
+When a check finds packages outdated at versions it has not reported before, it posts one notification, such as "3 Homebrew updates: wget, node, firefox": up to three names, then "and N more". Pinned and ignored packages are not reported. The packages reported are kept in `state.json`, so a restart does not report them again.
 
 The first time the installed app runs, macOS asks whether it may post. To change the answer later, use System Settings > Notifications > Brew Manager; the app asks macOS again at each check, so the change applies at the next one (Check Now applies it at once). Only the installed app can post: the bare binary (`cargo run`) logs that notifications are off.
 
@@ -149,6 +155,7 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 | Path | Holds |
 |---|---|
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one, or once you choose Settings…, which makes it |
+| `~/Library/Application Support/brew-manager/config.toml.packages.json` | Ignore and Auto-update choices, saved beside the config with `.packages.json` appended to its name |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
 | `~/Library/Logs/brew-manager.log` | a line for each check, each search ("brew search -- fire: 6 formulae, 16 casks", or why it failed), and each `brew upgrade` and `brew install` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. A line it cannot write, as on a full disk, is dropped, and the app goes on. Run from a terminal, the app logs there, and its menu has no Open Log |
 

@@ -117,13 +117,14 @@ fn set_path(
 fn check_once(paths: &Paths) -> ExitCode {
     let mut status = Status::default();
     let outcome = paths.config_file().and_then(|config_file| {
-        worker::check(
+        let outcome = worker::check(
             &config_file,
             paths.brew.as_deref(),
             Timeouts::DEFAULT,
             |_| {},
-        )
-        .result
+        );
+        status.rules = outcome.config?.rules;
+        outcome.result
     });
     match outcome {
         Ok(found) => status.succeeded(found.packages, found.relations, SystemTime::now()),

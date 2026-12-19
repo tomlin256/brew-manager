@@ -311,6 +311,9 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
         move || NSApplication::sharedApplication(mtm).terminate(None),
         move |quit| NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(quit),
     );
+    if let Ok(path) = &config_file {
+        packages.set_config_file(path);
+    }
     // AppKit asks the window before it ends the app, whatever asked it to.
     let delegate = delegate::Delegate::new(mtm, packages.clone());
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

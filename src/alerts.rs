@@ -12,12 +12,13 @@
 //! config file.
 //!
 //! A package is reported once at each version it is outdated at, unless it
-//! is pinned. A good check records each unpinned package it found, and keeps
-//! the record of each pinned one already reported at its current version, so
+//! is pinned or ignored. A good check records each reportable package, and keeps
+//! the record of each suppressed one already reported at its current version, so
 //! unpinning a package reports it only at a version not reported before.
 //! Every other record drops out, so the file stays the size of the list.
 
 use crate::brew::{Kind, Package};
+use crate::config::Rules;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
@@ -59,24 +60,33 @@ pub fn state_path(config_file: &Path) -> PathBuf {
     config_file.with_file_name(STATE_FILE)
 }
 
-/// Those of `packages` to report: unpinned, and not reported at their
+/// Those of `packages` to report: unpinned, not ignored and not reported at their
 /// current version, in the order given.
-pub fn new_packages<'a>(state: &State, packages: &'a [Package]) -> Vec<&'a Package> {
+pub fn new_packages<'a>(state: &State, packages: &'a [Package], rules: &Rules) -> Vec<&'a Package> {
     packages
         .iter()
-        .filter(|package| !package.pinned && !state.reported.contains(&Reported::of(package)))
+        .filter(|package| {
+            !package.pinned
+                && !rules.ignores(package)
+                && !state.reported.contains(&Reported::of(package))
+        })
         .collect()
 }
 
 /// The state after a good check that found `packages`, following `state`,
-/// once its new ones are reported: every unpinned package at its current
-/// version, and every pinned one that `state` holds at it.
-pub fn next_state(state: &State, packages: &[Package]) -> State {
+/// once its new ones are reported. Keep previously reported versions even
+/// while pinned or ignored.
+pub fn next_state(state: &State, packages: &[Package], rules: &Rules) -> State {
     State {
         reported: packages
             .iter()
-            .map(|package| (package.pinned, Reported::of(package)))
-            .filter(|(pinned, reported)| !pinned || state.reported.contains(reported))
+            .map(|package| {
+                (
+                    package.pinned || rules.ignores(package),
+                    Reported::of(package),
+                )
+            })
+            .filter(|(suppressed, reported)| !suppressed || state.reported.contains(reported))
             .map(|(_, reported)| reported)
             .collect(),
     }
@@ -120,16 +130,20 @@ pub fn load(path: &Path) -> Result<State, String> {
 /// disk and renamed over `path`, so `path` holds the old state or the new,
 /// never part of either. Makes the folder if it is missing.
 pub fn save(path: &Path, state: &State) -> Result<(), String> {
-    save_with(path, state, |from, to| std::fs::rename(from, to))
+    save_json(path, state)
+}
+
+pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    save_with(path, value, |from, to| std::fs::rename(from, to))
 }
 
 /// [`save`], renaming with `rename`.
 fn save_with(
     path: &Path,
-    state: &State,
+    state: &impl Serialize,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
-    let temp = path.with_file_name(format!("{STATE_FILE}.tmp"));
+    let temp = path.with_added_extension("tmp");
     let json = serde_json::to_vec_pretty(state).expect("a state of strings serializes");
     let write = || -> io::Result<()> {
         if let Some(folder) = path.parent() {
@@ -179,8 +193,8 @@ mod tests {
     /// the state after it.
     fn check(state: &State, packages: &[Package]) -> (Vec<String>, State) {
         (
-            names(&new_packages(state, packages)),
-            next_state(state, packages),
+            names(&new_packages(state, packages, &Rules::default())),
+            next_state(state, packages, &Rules::default()),
         )
     }
 
@@ -331,6 +345,7 @@ mod tests {
                     ..package("firefox", "134.0,2")
                 },
             ],
+            &Rules::default(),
         );
         save(&path, &state).expect("save makes the folder and writes");
         assert_eq!(load(&path), Ok(state));
@@ -382,9 +397,17 @@ mod tests {
     fn a_failed_rename_leaves_the_old_file_whole() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("state.json");
-        let old = next_state(&State::default(), &[package("wget", "2.0")]);
+        let old = next_state(
+            &State::default(),
+            &[package("wget", "2.0")],
+            &Rules::default(),
+        );
         save(&path, &old).expect("the old state");
-        let new = next_state(&State::default(), &[package("node", "2.0")]);
+        let new = next_state(
+            &State::default(),
+            &[package("node", "2.0")],
+            &Rules::default(),
+        );
         let error = save_with(&path, &new, |_, _| Err(io::Error::other("disk full")))
             .expect_err("the rename fails");
         assert_eq!(

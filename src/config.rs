@@ -15,7 +15,9 @@
 //! there is never a silent default. Settings… opens the file through
 //! [`edit`], which first makes it from [`template`] if nothing is there.
 
-use crate::brew::BREW_PATHS;
+use crate::brew::{BREW_PATHS, Package};
+use crate::relations::Key;
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -39,6 +41,33 @@ const CURLY_QUOTES: [char; 4] = ['‘', '’', '“', '”'];
 pub const CURLY_QUOTES_LINE: &str = "curly quotes (‘ ’ “ ”) are not quotes to TOML: type straight ones \
      (\" or '); TextEdit types curly ones while Edit > Substitutions > Smart Quotes is on";
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    pub ignored: BTreeSet<Key>,
+    pub automatic: BTreeSet<Key>,
+}
+
+impl Rules {
+    pub fn ignores(&self, package: &Package) -> bool {
+        !self.ignored.is_empty() && self.ignored.contains(&Key::of(package))
+    }
+
+    pub fn load(config: &Path) -> Result<Self, String> {
+        let path = config.with_added_extension("packages.json");
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("{}: {error}", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+        }
+    }
+
+    pub fn save(&self, config: &Path) -> Result<(), String> {
+        crate::alerts::save_json(&config.with_added_extension("packages.json"), self)
+    }
+}
+
 /// What a config file sets, with the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -48,6 +77,7 @@ pub struct Config {
     pub brew_path: Option<PathBuf>,
     /// Whether to post a notification for newly outdated packages.
     pub notify: bool,
+    pub rules: Rules,
 }
 
 impl Default for Config {
@@ -56,6 +86,7 @@ impl Default for Config {
             check_interval: hours(DEFAULT_INTERVAL_HOURS),
             brew_path: None,
             notify: true,
+            rules: Rules::default(),
         }
     }
 }
@@ -95,11 +126,13 @@ fn home_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
 /// Reads and validates the config file at `path`. A missing file gives the
 /// defaults; any other problem is an error naming the file.
 pub fn load(path: &Path) -> Result<Config, String> {
-    match std::fs::read_to_string(path) {
+    let mut config = match std::fs::read_to_string(path) {
         Ok(text) => parse(&text).map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
-    }
+    }?;
+    config.rules = Rules::load(path)?;
+    Ok(config)
 }
 
 /// The text Settings… writes to a new config: each key at its default,
@@ -305,6 +338,7 @@ mod tests {
                 check_interval: Duration::from_secs(3 * 3600),
                 brew_path: Some(PathBuf::from("/usr/local/bin/brew")),
                 notify: false,
+                rules: Rules::default(),
             }
         );
     }

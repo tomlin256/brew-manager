@@ -111,6 +111,31 @@ fn a_lock_file_is_dropped_and_a_cellar_file_passes() {
 }
 
 #[test]
+fn pycache_writes_are_dropped_and_a_cellar_file_passes() {
+    let json = "Cellar/python@3.14/3.14.11/lib/python3.14/json";
+    let prefix = Prefix::new(&[json]);
+    let (_watch, changes) = watch(&prefix);
+    // As Python does on a first import: a temporary file, then a rename.
+    let cache = prefix.made.join(json).join("__pycache__");
+    std::fs::create_dir(&cache).expect("mkdir __pycache__");
+    touch(&cache.join("decoder.cpython-314.pyc.1"));
+    std::fs::rename(
+        cache.join("decoder.cpython-314.pyc.1"),
+        cache.join("decoder.cpython-314.pyc"),
+    )
+    .expect("rename");
+    touch(&prefix.made.join("Cellar/wget"));
+    let before = until(&changes, &prefix.real.join("Cellar/wget"));
+    let cache = prefix.real.join(json).join("__pycache__");
+    assert!(
+        !before
+            .iter()
+            .any(|change| matches!(change, Change::Path(path) if path.starts_with(&cache))),
+        "{before:?}"
+    );
+}
+
+#[test]
 fn a_first_pin_is_delivered() {
     let prefix = Prefix::new(&["Cellar/wget/1.25.0", "var/homebrew"]);
     let (_watch, changes) = watch(&prefix);

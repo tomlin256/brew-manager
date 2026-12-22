@@ -18,6 +18,10 @@
 //!   through `var/homebrew/`, and the rest of that folder (`locks/` changes
 //!   on every `brew update`) is filtered out.
 //!
+//! Anything under a `__pycache__` folder is filtered out too: Homebrew's
+//! Python writes its compiled modules into its own `Cellar/` folder the first
+//! time each is imported.
+//!
 //! The whole prefix is not watched: a service writing under `var/` (a
 //! database) would wake the app on every write.
 
@@ -73,11 +77,17 @@ pub fn watched_dirs(prefix: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folder Python caches compiled modules in, beside their sources.
+const PYTHON_CACHE: &str = "__pycache__";
+
 /// Whether a change at `path` is worth a check: a [`RELEVANT`] folder under
-/// `prefix`, or anything in one.
+/// `prefix`, or anything in one except a `__pycache__` folder and what is in
+/// it.
 pub fn is_relevant(prefix: &Path, path: &Path) -> bool {
-    path.strip_prefix(prefix)
-        .is_ok_and(|relative| RELEVANT.iter().any(|dir| relative.starts_with(dir)))
+    path.strip_prefix(prefix).is_ok_and(|relative| {
+        RELEVANT.iter().any(|dir| relative.starts_with(dir))
+            && !relative.iter().any(|part| part == PYTHON_CACHE)
+    })
 }
 
 /// What an event from `notify` means for Homebrew at `prefix`, if anything.
@@ -270,6 +280,9 @@ mod tests {
         for path in [
             "Cellar",
             "Cellar/wget/1.25.0/bin/wget",
+            "Cellar/python@3.14/3.14.11",
+            "Cellar/python@3.14/3.14.11/lib/python3.14/json/decoder.py",
+            "Cellar/x/1.0/__pycache__.txt",
             "Caskroom/firefox/134.0",
             "var/homebrew/pinned",
             "var/homebrew/pinned/wget",
@@ -288,6 +301,8 @@ mod tests {
             "Library/Taps/x",
             "Cellarium/x",
             "bin/brew",
+            "Cellar/python@3.14/3.14.11/lib/python3.14/json/__pycache__",
+            "Cellar/python@3.14/3.14.11/lib/python3.14/json/__pycache__/decoder.cpython-314.pyc",
         ] {
             assert!(!relevant(path), "{path}");
         }
@@ -295,6 +310,12 @@ mod tests {
             Path::new(PREFIX),
             Path::new("/usr/local/Cellar/wget")
         ));
+    }
+
+    #[test]
+    fn a_prefix_under_a_pycache_folder_is_still_watched() {
+        let prefix = Path::new("/tmp/__pycache__/homebrew");
+        assert!(is_relevant(prefix, &prefix.join("Cellar/wget")));
     }
 
     #[test]
@@ -310,6 +331,13 @@ mod tests {
         assert_eq!(change(prefix, event(&["var/homebrew/locks/update"])), None);
         assert_eq!(
             change(prefix, event(&["var/homebrew/locks/update", "Cellar/wget"])),
+            Some(Change::Path(prefix.join("Cellar/wget")))
+        );
+        assert_eq!(
+            change(
+                prefix,
+                event(&["Cellar/x/1.0/__pycache__/a.pyc", "Cellar/wget"])
+            ),
             Some(Change::Path(prefix.join("Cellar/wget")))
         );
     }

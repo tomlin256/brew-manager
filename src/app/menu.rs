@@ -48,6 +48,7 @@ pub struct TargetIvars {
     packages: Packages,
     open_log: Box<dyn Fn()>,
     open_settings: Box<dyn Fn()>,
+    about: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -98,6 +99,12 @@ define_class!(
             (self.ivars().open_settings)();
         }
 
+        // SAFETY: `-(void)about:(id)sender`, the signature of a menu item's action.
+        #[unsafe(method(about:))]
+        fn about(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().about)();
+        }
+
         // SAFETY: `-(void)quit:(id)sender`, the signature of a menu item's
         // action.
         #[unsafe(method(quit:))]
@@ -121,12 +128,14 @@ impl Target {
         packages: Packages,
         open_log: impl Fn() + 'static,
         open_settings: impl Fn() + 'static,
+        about: impl Fn() + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TargetIvars {
             inputs,
             packages,
             open_log: Box::new(open_log),
             open_settings: Box::new(open_settings),
+            about: Box::new(about),
         });
         // SAFETY: NSObject's `init` is its designated initializer, and the
         // ivars are set.
@@ -144,6 +153,7 @@ pub fn selector(action: Action) -> Sel {
         Action::CheckNow => sel!(checkNow:),
         Action::OpenLog => sel!(openLog:),
         Action::Settings => sel!(settings:),
+        Action::About => sel!(about:),
         Action::Quit => sel!(quit:),
         Action::Close => sel!(performClose:),
         Action::Undo => sel!(undo:),

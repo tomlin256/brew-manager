@@ -18,6 +18,7 @@
 //! window are drawn again, and hands over a search's answer, a plan, a run's
 //! output and its end the same way.
 
+pub mod about;
 pub mod delegate;
 pub mod menu;
 pub mod notifications;
@@ -333,6 +334,14 @@ pub fn run(settings: Settings, log_path: Option<PathBuf>) {
             }
         },
         move || open_settings(&config_file, mtm),
+        {
+            let window = OnceCell::new();
+            move || {
+                let window = window.get_or_init(|| about::running(mtm));
+                activate(mtm);
+                window.makeKeyAndOrderFront(None);
+            }
+        },
     );
     // The main menu gives the window in front ⌘, ⌘Q, ⌘W and the Edit keys.
     let main_menu = menu::main_menu(&menu_model::main_menu(), &target, mtm);

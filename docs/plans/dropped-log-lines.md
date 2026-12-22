@@ -34,7 +34,7 @@ All on 2026-12-13, on this Mac (macOS 27.2.1, arm64), with Rust 1.96.0, in progr
 | Who calls `log_file::start` | `main`, before the app logs anything, and only when `HOME` is set. No test calls it. `--check-once` logs nothing |
 | libtest | captures `eprintln!`, not writes to `io::stderr()`. `tests/worker.rs` and `tests/watch.rs` run the worker and the watch in the test process, and both log |
 | The bare app | logs two lines on the main thread at start: notifications are off, and sudo prompts are off (`request::NO_ASKPASS`, as no askpass helper is beside the bare binary) |
-| The gate | green on `main` at `408e270`: 480 tests |
+| The gate | green on `main` at `ab6e8f8`: 480 tests |
 
 ## Design
 

@@ -32,7 +32,7 @@ All on 2026-12-13, on this Mac (macOS 27.2.1, arm64), in a probe app built in th
 | Sudden termination | off: the bundle's `Info.plist` does not set `NSSupportsSuddenTermination`, so macOS asks the app to quit rather than killing it at logout |
 | The LaunchAgent | `KeepAlive` is `SuccessfulExit = false`: after a quit, which exits 0, launchd leaves the app stopped |
 | objc2-app-kit 0.3.2 | `NSApplicationDelegate` with `applicationShouldTerminate:`, a safe method to call through the protocol; `NSApplicationTerminateReply`; `setDelegate:`, which AppKit holds weakly; `replyToApplicationShouldTerminate:`. No crate to add |
-| The gate | green on `main` at `408e270`: 480 tests |
+| The gate | green on `main` at `ab6e8f8`: 480 tests |
 
 Not probed: a real logout or restart, or Activity Monitor's Quit, which would end other apps or need another app to send a quit event. Done checks 4, 5 and 8 cover them.
 

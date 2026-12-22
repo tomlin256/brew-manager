@@ -52,6 +52,6 @@ With the build installed (`cargo xtask install`, on Rob's go-ahead), import a mo
 
 ## Outcome
 
-Built as designed, in `ecb753e`. The gate was green on the Mac. With the filter taken out in a scratch copy, `other_changes_are_not`, `an_event_counts_by_its_first_relevant_path` and `pycache_writes_are_dropped_and_a_cellar_file_passes` fail.
+Built as designed, in `f513999`. The gate was green on the Mac. With the filter taken out in a scratch copy, `other_changes_are_not`, `an_event_counts_by_its_first_relevant_path` and `pycache_writes_are_dropped_and_a_cellar_file_passes` fail.
 
 Done check, on 2026-12-22 with the build installed: at 18:07:19Z Homebrew's Python 3.14 wrote two `.pyc` files into its `Cellar/` folder. By 18:08:24Z the log had no check after the one at start.

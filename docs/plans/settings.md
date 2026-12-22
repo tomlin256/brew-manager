@@ -30,7 +30,7 @@ All on 2026-12-12, on this Mac (macOS 27.2.1, arm64). The app lookups ask Launch
 | When an edit applies | each check reads the config as it starts (`worker::check`), and its interval moves the pending check from then on (`Schedule::set_interval`). An edit waits for the next check: up to the interval, 6 h by default, or the next retry after a failed check |
 | The worker's wakes | at least once a minute on the wall clock (`schedule::MAX_WAIT`), at each input, and after each check |
 | ⌘, | the key macOS apps give Settings… (Preferences… before macOS 13); no item here has it |
-| The gate | green on `main` at `bb3fb62`: 460 tests |
+| The gate | green on `main` at `fd3772f`: 460 tests |
 
 ## Design
 

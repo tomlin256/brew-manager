@@ -2,7 +2,7 @@
 
 Closes [#24](https://github.com/tomlin256/brew-manager/issues/24).
 
-Status: 2026-12-22. Approved by Rob, with a release (0.5.0) and its cask to follow. In progress.
+Status: 2026-12-22. Approved by Rob, with a release and its cask to follow. Done, and released as 0.5.0. Results are under Outcome.
 
 ## Goal
 
@@ -97,3 +97,18 @@ Then the Outcome, and a closing comment on #24.
 - **Overlap with the user's own `brew update`.** The refresh fails on the lock, is logged, and the check goes on, perhaps on data the other run is still replacing. The next check corrects it.
 - **SIGTERM during an update** (time limit, Quit) can leave a half-done fetch. The next `brew update` fetches again.
 - **GitHub's limit on unauthenticated API requests.** At one check an hour it is far off. When it is reached, `brew update` goes on to `git fetch`.
+
+## Outcome
+
+All on 2026-12-22. Steps 1 to 3 landed with the gate green, and so did the version commit, on the Mac and in CI.
+
+| Done check | Result |
+|---|---|
+| 1. `brew update`, timed | 2.1 s for a run that updated Homebrew, then 0.5 s with nothing new, both with no tap installed. The default of 0 stays |
+| 2. The installed app | the first check after `cargo xtask install` refreshed (`FETCH_HEAD` was touched) and was good. No check followed it for 18 min, so a refresh does not set off another. Check Now itself was not clicked: this was the start's check |
+| 3. A tap behind its remote | the clone of `tomlin256/tap` was one commit behind, without the 0.5.0 cask. One `--check-once` of the installed app, in 3.2 s, brought it up to date |
+
+- **The release.** The workflow's first five attempts ended with no step run, because GitHub had no macOS runner to give. The sixth attached the disk image and pushed the cask, 0.5.0, whose checksum is the image's.
+- **Deviation.** The log line reads `brew update: failed: <reason>`, like the other runs' lines.
+- **Left out.** The menu shows nothing about a failed refresh, as designed.
+- **Raised, not fixed here.** Python writing `.pyc` files into its Cellar folder starts checks: https://github.com/tomlin256/brew-manager/issues/25.

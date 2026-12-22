@@ -66,7 +66,17 @@ pub fn check(
     config_file: &Path,
     brew_override: Option<&Path>,
     timeouts: Timeouts,
+    started: impl FnMut(brew::Group),
+) -> Outcome {
+    check_with_config(config_file, brew_override, timeouts, started, |_| {})
+}
+
+fn check_with_config(
+    config_file: &Path,
+    brew_override: Option<&Path>,
+    timeouts: Timeouts,
     mut started: impl FnMut(brew::Group),
+    configured: impl FnOnce(&Config),
 ) -> Outcome {
     let config = match config::load(config_file) {
         Ok(config) => config,
@@ -78,6 +88,7 @@ pub fn check(
             };
         }
     };
+    configured(&config);
     let brew = match find_brew(&config, config_file, brew_override) {
         Ok(brew) => brew,
         Err(error) => {
@@ -526,11 +537,12 @@ fn run(
 fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
     let set = |group| *lock(running) = group;
     let outcome = match &settings.config_file {
-        Ok(config_file) => check(
+        Ok(config_file) => check_with_config(
             config_file,
             settings.brew_override.as_deref(),
             settings.timeouts,
             |group| set(Some(group)),
+            log_file::configure,
         ),
         Err(error) => Outcome {
             config: Err(error.clone()),
@@ -827,6 +839,29 @@ mod tests {
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn a_check_applies_log_settings_before_finding_brew() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        for (text, expected) in [
+            ("log_max_size_mb = 1\nlog_keep = 0\n", Some((1, 0))),
+            ("log_max_size_mb = 2\nlog_keep = 4\n", Some((2, 4))),
+            ("log_keep = 21\n", None),
+        ] {
+            std::fs::write(&path, text).expect("write config");
+            let mut applied = None;
+            let outcome = check_with_config(
+                &path,
+                Some(&dir.path().join("missing-brew")),
+                Timeouts::DEFAULT,
+                |_| panic!("brew must not run"),
+                |config| applied = Some((config.log_max_size_mb, config.log_keep)),
+            );
+            assert!(outcome.result.is_err());
+            assert_eq!(applied, expected);
+        }
     }
 
     #[test]

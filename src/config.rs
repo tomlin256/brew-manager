@@ -24,13 +24,24 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The keys a config file may set, in the order the docs list them.
-pub const KEYS: [&str; 3] = ["check_interval_hours", "brew_path", "notify"];
+pub const KEYS: [&str; 5] = [
+    "check_interval_hours",
+    "brew_path",
+    "notify",
+    "log_max_size_mb",
+    "log_keep",
+];
 
 /// The default for `check_interval_hours`.
 pub const DEFAULT_INTERVAL_HOURS: u64 = 6;
 
 /// The range allowed for `check_interval_hours`.
 pub const INTERVAL_HOURS: std::ops::RangeInclusive<u64> = 1..=24;
+
+pub const DEFAULT_LOG_MAX_SIZE_MB: u64 = 10;
+pub const DEFAULT_LOG_KEEP: u64 = 3;
+pub const LOG_MAX_SIZE_MB: std::ops::RangeInclusive<u64> = 1..=1024;
+pub const LOG_KEEP: std::ops::RangeInclusive<u64> = 0..=20;
 
 /// The curly quotes that editors such as TextEdit type in place of `'` and
 /// `"`, which TOML does not take as quotes.
@@ -83,6 +94,8 @@ pub struct Config {
     pub brew_path: Option<PathBuf>,
     /// Whether to post a notification for newly outdated packages.
     pub notify: bool,
+    pub log_max_size_mb: u64,
+    pub log_keep: u64,
     pub rules: Rules,
 }
 
@@ -92,6 +105,8 @@ impl Default for Config {
             check_interval: hours(DEFAULT_INTERVAL_HOURS),
             brew_path: None,
             notify: true,
+            log_max_size_mb: DEFAULT_LOG_MAX_SIZE_MB,
+            log_keep: DEFAULT_LOG_KEEP,
             rules: Rules::default(),
         }
     }
@@ -158,7 +173,15 @@ pub fn template() -> String {
          # brew_path = \"{}\"\n\
          \n\
          # Whether to post a notification when packages become outdated.\n\
-         # notify = {}\n",
+         # notify = {}\n\
+         \n\
+         # Size in MB at which the log rolls: the log becomes brew-manager.log.1, the\n\
+         # one before becomes .2, and so on. A whole number, 1 to 1024.\n\
+         # log_max_size_mb = {DEFAULT_LOG_MAX_SIZE_MB}\n\
+         \n\
+         # How many rolled logs to keep beside the current one; older ones are\n\
+         # removed. A whole number, 0 to 20; 0 keeps none.\n\
+         # log_keep = {DEFAULT_LOG_KEEP}\n",
         INTERVAL_HOURS.start(),
         INTERVAL_HOURS.end(),
         BREW_PATHS[0],
@@ -224,6 +247,10 @@ fn parse(text: &str) -> Result<Config, String> {
                     .as_bool()
                     .ok_or_else(|| format!("notify must be true or false, not {}", shown(value)))?;
             }
+            "log_max_size_mb" => {
+                config.log_max_size_mb = whole_number(key, value, LOG_MAX_SIZE_MB)?;
+            }
+            "log_keep" => config.log_keep = whole_number(key, value, LOG_KEEP)?,
             _ => {
                 return Err(format!(
                     "unknown key `{key}`; the keys are {}",
@@ -233,6 +260,25 @@ fn parse(text: &str) -> Result<Config, String> {
         }
     }
     Ok(config)
+}
+
+fn whole_number(
+    key: &str,
+    value: &toml::Value,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<u64, String> {
+    value
+        .as_integer()
+        .and_then(|number| u64::try_from(number).ok())
+        .filter(|number| range.contains(number))
+        .ok_or_else(|| {
+            format!(
+                "{key} must be a whole number from {} to {}, not {}",
+                range.start(),
+                range.end(),
+                shown(value)
+            )
+        })
 }
 
 fn interval_hours(value: &toml::Value) -> Result<u64, String> {
@@ -324,6 +370,8 @@ mod tests {
         assert_eq!(config.check_interval, Duration::from_secs(6 * 3600));
         assert_eq!(config.brew_path, None);
         assert!(config.notify);
+        assert_eq!(config.log_max_size_mb, 10);
+        assert_eq!(config.log_keep, 3);
     }
 
     #[test]
@@ -334,7 +382,7 @@ mod tests {
     #[test]
     fn every_key_is_read() {
         let config = load_text(
-            "check_interval_hours = 3\nbrew_path = \"/usr/local/bin/brew\"\nnotify = false\n",
+            "check_interval_hours = 3\nbrew_path = \"/usr/local/bin/brew\"\nnotify = false\nlog_max_size_mb = 42\nlog_keep = 2\n",
         )
         .1
         .expect("valid");
@@ -344,6 +392,8 @@ mod tests {
                 check_interval: Duration::from_secs(3 * 3600),
                 brew_path: Some(PathBuf::from("/usr/local/bin/brew")),
                 notify: false,
+                log_max_size_mb: 42,
+                log_keep: 2,
                 rules: Rules::default(),
             }
         );
@@ -356,6 +406,43 @@ mod tests {
                 .1
                 .expect("valid");
             assert_eq!(config.check_interval, Duration::from_secs(hours * 3600));
+        }
+    }
+
+    #[test]
+    fn log_settings_validate_bounds_and_types() {
+        for (key, valid, invalid, range) in [
+            (
+                "log_max_size_mb",
+                [1, 1024],
+                ["0", "1025", "-1", "\"1\"", "1.5"],
+                "1 to 1024",
+            ),
+            (
+                "log_keep",
+                [0, 20],
+                ["-1", "21", "-2", "\"1\"", "1.5"],
+                "0 to 20",
+            ),
+        ] {
+            for number in valid {
+                let config = load_text(&format!("{key} = {number}")).1.expect("valid");
+                assert_eq!(
+                    if key == "log_keep" {
+                        config.log_keep
+                    } else {
+                        config.log_max_size_mb
+                    },
+                    number
+                );
+            }
+            for value in invalid {
+                let error = error_for(&format!("{key} = {value}"));
+                assert!(
+                    error.contains(&format!("{key} must be a whole number from {range}")),
+                    "{error}"
+                );
+            }
         }
     }
 
@@ -413,7 +500,7 @@ mod tests {
         let error = error_for("check_interval = 6");
         assert!(
             error.ends_with(
-                "unknown key `check_interval`; the keys are `check_interval_hours`, `brew_path`, `notify`"
+                "unknown key `check_interval`; the keys are `check_interval_hours`, `brew_path`, `notify`, `log_max_size_mb`, `log_keep`"
             ),
             "{error}"
         );
@@ -490,7 +577,15 @@ mod tests {
              # brew_path = \"/opt/homebrew/bin/brew\"\n\
              \n\
              # Whether to post a notification when packages become outdated.\n\
-             # notify = true\n"
+             # notify = true\n\
+             \n\
+             # Size in MB at which the log rolls: the log becomes brew-manager.log.1, the\n\
+             # one before becomes .2, and so on. A whole number, 1 to 1024.\n\
+             # log_max_size_mb = 10\n\
+             \n\
+             # How many rolled logs to keep beside the current one; older ones are\n\
+             # removed. A whole number, 0 to 20; 0 keeps none.\n\
+             # log_keep = 3\n"
         );
     }
 

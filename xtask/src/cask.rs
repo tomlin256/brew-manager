@@ -100,7 +100,7 @@ pub fn cask_text(version: &str, sha256: &str) -> Result<String, String> {
 
   zap trash: [
     "~/{CONFIG_DIR}",
-    "~/{LOG}",
+    "~/{LOG}*",
   ]
 
   caveats <<~EOS
@@ -142,7 +142,7 @@ mod tests {
 
   zap trash: [
     "~/Library/Application Support/brew-manager",
-    "~/Library/Logs/brew-manager.log",
+    "~/Library/Logs/brew-manager.log*",
   ]
 
   caveats <<~EOS

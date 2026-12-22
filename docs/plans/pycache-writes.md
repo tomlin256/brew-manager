@@ -2,7 +2,7 @@
 
 Closes [#25](https://github.com/tomlin256/brew-manager/issues/25).
 
-Status: 2026-12-22. Approved by Rob. Step 1 has landed; the Done check is left.
+Status: 2026-12-22. Done: step 1 has landed and the Done check passes.
 
 ## Goal
 
@@ -49,3 +49,9 @@ With the build installed (`cargo xtask install`, on Rob's go-ahead), import a mo
 | `.pyc` files written elsewhere | Python 3 caches imports only under `__pycache__`; a `.pyc` beside its source comes from `compileall -b`, and still counts |
 | Another program writes its own cache into `Cellar/` | Not covered: the log showed only Python's |
 | FSEvents overflows during many `.pyc` writes | One check, as now: what was dropped is unknown |
+
+## Outcome
+
+Built as designed, in `ecb753e`. The gate was green on the Mac. With the filter taken out in a scratch copy, `other_changes_are_not`, `an_event_counts_by_its_first_relevant_path` and `pycache_writes_are_dropped_and_a_cellar_file_passes` fail.
+
+Done check, on 2026-12-22 with the build installed: at 18:07:19Z Homebrew's Python 3.14 wrote two `.pyc` files into its `Cellar/` folder. By 18:08:24Z the log had no check after the one at start.

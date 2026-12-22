@@ -4,6 +4,8 @@ Thanks for your interest in Brew Manager. Bug reports, ideas and pull requests a
 
 ## Ground rules
 
+This project follows the [Code of Conduct](CODE_OF_CONDUCT.md). By taking part, you agree to uphold it.
+
 - Be kind and assume good faith. Criticise code and ideas, never people.
 - Keep each issue and each pull request to one topic.
 - Brew Manager changes a Mac's Homebrew install only when its user ticks packages and confirms. It never removes a package, and never upgrades or installs one on its own unless the user opted that package into Auto-update. Changes that weaken this will not be accepted.

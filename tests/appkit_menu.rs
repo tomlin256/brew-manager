@@ -17,6 +17,7 @@
 //! No window here is in front: each holds back (`Display::Hold`), so
 //! Upgrade… and Install… show none.
 
+use brew_manager::app::about;
 use brew_manager::app::menu::{self, Target};
 use brew_manager::app::notifications::Notifier;
 use brew_manager::app::window::{Display, Packages};
@@ -30,10 +31,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSScrollView,
+    NSTextView,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSString};
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
@@ -86,7 +89,7 @@ fn target(mtm: MainThreadMarker) -> Retained<Target> {
         || {},
         |_| panic!("the menu answered AppKit"),
     );
-    Target::new(mtm, inputs, packages, || {}, || {})
+    Target::new(mtm, inputs, packages, || {}, || {}, || {})
 }
 
 /// A target that counts the times it runs Open Log's closure and Settings…'
@@ -96,6 +99,7 @@ struct Counted {
     target: Retained<Target>,
     logs: Rc<Cell<u32>>,
     settings: Rc<Cell<u32>>,
+    about: Rc<Cell<u32>>,
     told: mpsc::Receiver<Input>,
 }
 
@@ -112,18 +116,22 @@ impl Counted {
         );
         let logs = Rc::new(Cell::new(0));
         let settings = Rc::new(Cell::new(0));
+        let about = Rc::new(Cell::new(0));
         let (log_count, settings_count) = (Rc::clone(&logs), Rc::clone(&settings));
+        let about_count = Rc::clone(&about);
         let target = Target::new(
             mtm,
             inputs,
             packages,
             move || log_count.set(log_count.get() + 1),
             move || settings_count.set(settings_count.get() + 1),
+            move || about_count.set(about_count.get() + 1),
         );
         Self {
             target,
             logs,
             settings,
+            about,
             told,
         }
     }
@@ -182,6 +190,7 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
             row("Check Now", true, "r"),
             row("Open Log", true, "l"),
             row("Settings…", true, ","),
+            row("About Brew Manager…", true, ""),
             row("Quit Brew Manager", true, "q"),
         ]
     );
@@ -209,7 +218,8 @@ fn menu_items_follow_the_model(mtm: MainThreadMarker) {
         (8, sel!(checkNow:)),
         (9, sel!(openLog:)),
         (10, sel!(settings:)),
-        (11, sel!(quit:)),
+        (11, sel!(about:)),
+        (12, sel!(quit:)),
     ] {
         assert_eq!(items[index].action(), Some(selector), "item {index}");
         assert!(
@@ -256,6 +266,7 @@ fn a_shorter_model_leaves_no_stale_item(mtm: MainThreadMarker) {
             "Check Now",
             "Open Log",
             "Settings…",
+            "About Brew Manager…",
             "Quit Brew Manager"
         ]
     );
@@ -273,7 +284,7 @@ fn check_now_reaches_the_worker_and_quit_the_window(mtm: MainThreadMarker) {
         move || counted.set(counted.get() + 1),
         |_| panic!("the menu answered AppKit"),
     );
-    let target = Target::new(mtm, inputs, packages, || {}, || {});
+    let target = Target::new(mtm, inputs, packages, || {}, || {}, || {});
     let menu = NSMenu::new(mtm);
     menu::render(
         &menu,
@@ -299,7 +310,7 @@ fn install_and_upgrade_open_the_window_on_their_tabs(mtm: MainThreadMarker) {
         || panic!("the menu quit the app"),
         |_| panic!("the menu answered AppKit"),
     );
-    let target = Target::new(mtm, inputs, packages.clone(), || {}, || {});
+    let target = Target::new(mtm, inputs, packages.clone(), || {}, || {}, || {});
     let menu = NSMenu::new(mtm);
     let first = menu_model::entries(&Status::default(), SystemTime::now(), &FixedTime, Log::File);
     menu::render(&menu, &first, &target, mtm);
@@ -418,6 +429,8 @@ fn the_main_menu_follows_its_model(mtm: MainThreadMarker) {
         main_menu_of(&main, &target),
         [
             vec![
+                row("About Brew Manager…", "", Some(sel!(about:)), true),
+                row("---", "", None, false),
                 row("Settings…", ",", Some(sel!(settings:)), true),
                 row("---", "", None, false),
                 row("Quit Brew Manager", "q", Some(sel!(quit:)), true),
@@ -454,6 +467,7 @@ fn the_main_menu_enables_by_validation_and_the_status_menu_as_modelled(mtm: Main
     // With no window in front, nothing answers Close or the Edit items;
     // the target answers Settings… and Quit.
     let expected = [
+        ("About Brew Manager…", true),
         ("Settings…", true),
         ("Quit Brew Manager", true),
         ("Close", false),
@@ -507,7 +521,7 @@ fn command_q_through_the_main_menu_quits_once(mtm: MainThreadMarker) {
         move || counted.set(counted.get() + 1),
         |_| panic!("the menu answered AppKit"),
     );
-    let target = Target::new(mtm, inputs, packages, || {}, || {});
+    let target = Target::new(mtm, inputs, packages, || {}, || {}, || {});
     let main = menu::main_menu(&menu_model::main_menu(), &target, mtm);
     for key in ["w", "z", "x", "c", "v", "a"] {
         main.performKeyEquivalent(&command(key));
@@ -529,6 +543,49 @@ fn command_comma_through_the_main_menu_runs_settings_once(mtm: MainThreadMarker)
     assert!(
         counted.worker_told_nothing(),
         "the worker was told something"
+    );
+}
+
+fn about_in_both_menus_runs_the_same_action(mtm: MainThreadMarker) {
+    let counted = Counted::new(mtm);
+    let status = NSMenu::new(mtm);
+    menu::render(&status, &entries(vec![]), &counted.target, mtm);
+    let title = NSString::from_str("About Brew Manager…");
+    let index = status.indexOfItemWithTitle(&title);
+    assert!(index >= 0);
+    status.performActionForItemAtIndex(index);
+    assert_eq!(counted.about.get(), 1);
+    let main = menu::main_menu(&menu_model::main_menu(), &counted.target, mtm);
+    let app_menu = items(&main)[0].submenu().expect("the app menu");
+    let index = app_menu.indexOfItemWithTitle(&title);
+    assert!(index >= 0);
+    app_menu.performActionForItemAtIndex(index);
+    assert_eq!(counted.about.get(), 2);
+    assert_eq!(counted.runs(), (0, 0));
+    assert!(counted.worker_told_nothing());
+}
+
+fn about_window_shows_metadata_and_notices_without_coming_to_the_front(mtm: MainThreadMarker) {
+    let window = about::window(
+        "9.8.7",
+        Path::new("/Applications/Old Brew Manager.app/Contents/MacOS/brew-manager"),
+        "crate one: MIT\ncrate two: Apache-2.0",
+        mtm,
+    );
+    assert!(!window.isVisible());
+    let area = window
+        .contentView()
+        .and_then(|view| view.downcast::<NSScrollView>().ok())
+        .expect("a scroll view");
+    let view = area
+        .documentView()
+        .and_then(|view| view.downcast::<NSTextView>().ok())
+        .expect("a text view");
+    assert!(!view.isEditable());
+    assert!(view.isSelectable());
+    assert_eq!(
+        view.string().to_string(),
+        "Brew Manager 9.8.7\nRunning from: /Applications/Old Brew Manager.app/Contents/MacOS/brew-manager\n\nMIT License\nCopyright (c) 2026 Rob Tomlin\n\nhttps://github.com/tomlin256/brew-manager\n\ncrate one: MIT\ncrate two: Apache-2.0"
     );
 }
 
@@ -580,7 +637,7 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("a test without a harness runs on the main thread");
     let _app = NSApplication::sharedApplication(mtm);
-    let tests: [Test; 12] = [
+    let tests: [Test; 14] = [
         ("menu_items_follow_the_model", menu_items_follow_the_model),
         (
             "a_shorter_model_leaves_no_stale_item",
@@ -601,6 +658,14 @@ fn main() {
         (
             "command_comma_through_the_main_menu_runs_settings_once",
             command_comma_through_the_main_menu_runs_settings_once,
+        ),
+        (
+            "about_in_both_menus_runs_the_same_action",
+            about_in_both_menus_runs_the_same_action,
+        ),
+        (
+            "about_window_shows_metadata_and_notices_without_coming_to_the_front",
+            about_window_shows_metadata_and_notices_without_coming_to_the_front,
         ),
         (
             "check_now_reaches_the_worker_and_quit_the_window",

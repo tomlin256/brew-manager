@@ -25,6 +25,7 @@
 //! Check Now                   ⌘R
 //! Open Log                    ⌘L   only while the app writes its log file
 //! Settings…                   ⌘,
+//! About Brew Manager…
 //! Quit Brew Manager           ⌘Q
 //! ```
 
@@ -70,6 +71,8 @@ pub enum Action {
     /// Opens the config in a text editor, making it first if nothing is
     /// there.
     Settings,
+    /// Opens the About window.
+    About,
     /// Quits, asking first while an upgrade or install runs.
     Quit,
     /// Closes the window in front.
@@ -94,6 +97,7 @@ impl Action {
             | Self::CheckNow
             | Self::OpenLog
             | Self::Settings
+            | Self::About
             | Self::Quit => false,
             Self::Close
             | Self::Undo
@@ -152,6 +156,16 @@ impl Item {
             enabled: true,
             action: Some(action),
             key: Some(key),
+            submenu: None,
+        }
+    }
+
+    fn about() -> Self {
+        Self {
+            title: "About Brew Manager…".to_owned(),
+            enabled: true,
+            action: Some(Action::About),
+            key: None,
             submenu: None,
         }
     }
@@ -284,6 +298,7 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
         Action::Settings,
         ',',
     )));
+    entries.push(Entry::Item(Item::about()));
     entries.push(Entry::Item(Item::action(
         "Quit Brew Manager",
         Action::Quit,
@@ -296,7 +311,9 @@ pub fn entries(status: &Status, now: SystemTime, time: &dyn TimeFormat, log: Log
 /// ⌘ keys its views do not take themselves:
 ///
 /// ```text
-/// Brew Manager   Settings…            ⌘,
+/// Brew Manager   About Brew Manager…
+///                ──────────────
+///                Settings…            ⌘,
 ///                ──────────────
 ///                Quit Brew Manager    ⌘Q
 /// File           Close                ⌘W
@@ -315,6 +332,8 @@ pub fn main_menu() -> Vec<Entry> {
         menu(
             "Brew Manager",
             vec![
+                Entry::Item(Item::about()),
+                Entry::Separator,
                 item("Settings…", Action::Settings, ','),
                 Entry::Separator,
                 item("Quit Brew Manager", Action::Quit, 'q'),
@@ -609,6 +628,7 @@ mod tests {
                 "Check Now",
                 "Open Log",
                 "Settings…",
+                "About Brew Manager…",
                 "Quit Brew Manager",
             ]
         );
@@ -670,6 +690,7 @@ mod tests {
                 "Check Now",
                 "Open Log",
                 "Settings…",
+                "About Brew Manager…",
                 "Quit Brew Manager"
             ]
         );
@@ -698,6 +719,7 @@ mod tests {
                 "Check Now",
                 "Open Log",
                 "Settings…",
+                "About Brew Manager…",
                 "Quit Brew Manager"
             ]
         );
@@ -732,6 +754,7 @@ mod tests {
                 "Check Now",
                 "Open Log",
                 "Settings…",
+                "About Brew Manager…",
                 "Quit Brew Manager",
             ]
         );
@@ -753,6 +776,7 @@ mod tests {
                 "Check Now",
                 "Open Log",
                 "Settings…",
+                "About Brew Manager…",
                 "Quit Brew Manager"
             ]
         );
@@ -807,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_comes_right_before_quit_enabled_in_every_state() {
+    fn settings_and_about_come_before_quit_enabled_in_every_state() {
         for log in [Log::File, Log::Elsewhere] {
             for (state, status) in every_state() {
                 let entries = entries(&status, at(12, 0), &FakeTime, log);
@@ -818,13 +842,19 @@ mod tests {
                     .unwrap_or_else(|| panic!("{state}, {log:?}: no Settings… in {titles:?}"));
                 assert_eq!(
                     titles[settings + 1..],
-                    ["Quit Brew Manager"],
+                    ["About Brew Manager…", "Quit Brew Manager"],
                     "{state}, {log:?}: {titles:?}"
                 );
-                let item = item(&entries, "Settings…");
+                let settings = item(&entries, "Settings…");
                 assert_eq!(
-                    (item.action, item.key, item.enabled),
+                    (settings.action, settings.key, settings.enabled),
                     (Some(Action::Settings), Some(','), true),
+                    "{state}, {log:?}"
+                );
+                let about = item(&entries, "About Brew Manager…");
+                assert_eq!(
+                    (about.action, about.key, about.enabled),
+                    (Some(Action::About), None, true),
                     "{state}, {log:?}"
                 );
             }
@@ -1004,6 +1034,8 @@ mod tests {
             menus,
             [
                 vec![
+                    ("About Brew Manager…", Some(Action::About), None),
+                    ("---", None, None),
                     ("Settings…", Some(Action::Settings), Some(',')),
                     ("---", None, None),
                     ("Quit Brew Manager", Some(Action::Quit), Some('q')),
@@ -1030,6 +1062,7 @@ mod tests {
             Action::CheckNow,
             Action::OpenLog,
             Action::Settings,
+            Action::About,
             Action::Quit,
         ];
         let appkits = [

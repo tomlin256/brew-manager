@@ -24,8 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The keys a config file may set, in the order the docs list them.
-pub const KEYS: [&str; 5] = [
+pub const KEYS: [&str; 6] = [
     "check_interval_hours",
+    "refresh_interval_hours",
     "brew_path",
     "notify",
     "log_max_size_mb",
@@ -37,6 +38,12 @@ pub const DEFAULT_INTERVAL_HOURS: u64 = 6;
 
 /// The range allowed for `check_interval_hours`.
 pub const INTERVAL_HOURS: std::ops::RangeInclusive<u64> = 1..=24;
+
+/// The default for `refresh_interval_hours`: every check refreshes.
+pub const DEFAULT_REFRESH_HOURS: u64 = 0;
+
+/// The range allowed for `refresh_interval_hours`.
+pub const REFRESH_HOURS: std::ops::RangeInclusive<u64> = 0..=24;
 
 pub const DEFAULT_LOG_MAX_SIZE_MB: u64 = 10;
 pub const DEFAULT_LOG_KEEP: u64 = 3;
@@ -90,6 +97,9 @@ impl Rules {
 pub struct Config {
     /// How long after a check starts the next one is due.
     pub check_interval: Duration,
+    /// How long after a check that refreshed Homebrew's taps starts the next
+    /// refresh is due; zero refreshes on every check.
+    pub refresh_interval: Duration,
     /// The `brew` to run, when set; else it is found at Homebrew's prefixes.
     pub brew_path: Option<PathBuf>,
     /// Whether to post a notification for newly outdated packages.
@@ -103,6 +113,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             check_interval: hours(DEFAULT_INTERVAL_HOURS),
+            refresh_interval: hours(DEFAULT_REFRESH_HOURS),
             brew_path: None,
             notify: true,
             log_max_size_mb: DEFAULT_LOG_MAX_SIZE_MB,
@@ -168,6 +179,11 @@ pub fn template() -> String {
          # {} to {}.\n\
          # check_interval_hours = {DEFAULT_INTERVAL_HOURS}\n\
          \n\
+         # Hours before a check refreshes Homebrew's taps again, by running brew\n\
+         # update: a whole number, {} to {}; 0 refreshes them on every check. A check\n\
+         # between refreshes may miss new versions in third-party taps.\n\
+         # refresh_interval_hours = {DEFAULT_REFRESH_HOURS}\n\
+         \n\
          # The brew to run, as an absolute path. Left out, Brew Manager runs\n\
          # {}, else {}.\n\
          # brew_path = \"{}\"\n\
@@ -184,6 +200,8 @@ pub fn template() -> String {
          # log_keep = {DEFAULT_LOG_KEEP}\n",
         INTERVAL_HOURS.start(),
         INTERVAL_HOURS.end(),
+        REFRESH_HOURS.start(),
+        REFRESH_HOURS.end(),
         BREW_PATHS[0],
         BREW_PATHS[1],
         BREW_PATHS[0],
@@ -241,6 +259,9 @@ fn parse(text: &str) -> Result<Config, String> {
     for (key, value) in &table {
         match key.as_str() {
             "check_interval_hours" => config.check_interval = hours(interval_hours(value)?),
+            "refresh_interval_hours" => {
+                config.refresh_interval = hours(whole_number(key, value, REFRESH_HOURS)?);
+            }
             "brew_path" => config.brew_path = Some(brew_path(value)?),
             "notify" => {
                 config.notify = value
@@ -368,6 +389,7 @@ mod tests {
         let config = load(&dir.path().join("config.toml")).expect("defaults");
         assert_eq!(config, Config::default());
         assert_eq!(config.check_interval, Duration::from_secs(6 * 3600));
+        assert_eq!(config.refresh_interval, Duration::ZERO);
         assert_eq!(config.brew_path, None);
         assert!(config.notify);
         assert_eq!(config.log_max_size_mb, 10);
@@ -382,7 +404,7 @@ mod tests {
     #[test]
     fn every_key_is_read() {
         let config = load_text(
-            "check_interval_hours = 3\nbrew_path = \"/usr/local/bin/brew\"\nnotify = false\nlog_max_size_mb = 42\nlog_keep = 2\n",
+            "check_interval_hours = 3\nrefresh_interval_hours = 12\nbrew_path = \"/usr/local/bin/brew\"\nnotify = false\nlog_max_size_mb = 42\nlog_keep = 2\n",
         )
         .1
         .expect("valid");
@@ -390,6 +412,7 @@ mod tests {
             config,
             Config {
                 check_interval: Duration::from_secs(3 * 3600),
+                refresh_interval: Duration::from_secs(12 * 3600),
                 brew_path: Some(PathBuf::from("/usr/local/bin/brew")),
                 notify: false,
                 log_max_size_mb: 42,
@@ -406,6 +429,25 @@ mod tests {
                 .1
                 .expect("valid");
             assert_eq!(config.check_interval, Duration::from_secs(hours * 3600));
+        }
+    }
+
+    #[test]
+    fn refresh_interval_validates_bounds_and_type() {
+        for hours in [0, 24] {
+            let config = load_text(&format!("refresh_interval_hours = {hours}"))
+                .1
+                .expect("valid");
+            assert_eq!(config.refresh_interval, Duration::from_secs(hours * 3600));
+        }
+        for value in ["25", "-1", "1.5", "\"1\""] {
+            let error = error_for(&format!("refresh_interval_hours = {value}"));
+            assert!(
+                error.ends_with(&format!(
+                    "refresh_interval_hours must be a whole number from 0 to 24, not {value}"
+                )),
+                "{error}"
+            );
         }
     }
 
@@ -500,7 +542,7 @@ mod tests {
         let error = error_for("check_interval = 6");
         assert!(
             error.ends_with(
-                "unknown key `check_interval`; the keys are `check_interval_hours`, `brew_path`, `notify`, `log_max_size_mb`, `log_keep`"
+                "unknown key `check_interval`; the keys are `check_interval_hours`, `refresh_interval_hours`, `brew_path`, `notify`, `log_max_size_mb`, `log_keep`"
             ),
             "{error}"
         );
@@ -571,6 +613,11 @@ mod tests {
              # Hours from the start of a good check to the next check: a whole number,\n\
              # 1 to 24.\n\
              # check_interval_hours = 6\n\
+             \n\
+             # Hours before a check refreshes Homebrew's taps again, by running brew\n\
+             # update: a whole number, 0 to 24; 0 refreshes them on every check. A check\n\
+             # between refreshes may miss new versions in third-party taps.\n\
+             # refresh_interval_hours = 0\n\
              \n\
              # The brew to run, as an absolute path. Left out, Brew Manager runs\n\
              # /opt/homebrew/bin/brew, else /usr/local/bin/brew.\n\

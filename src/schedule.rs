@@ -309,6 +309,17 @@ pub fn retry_wait(failures: u32, interval: Duration) -> Duration {
         .min(interval)
 }
 
+/// Whether a check that starts at `now` refreshes Homebrew's taps: `last` is
+/// the start of the last check whose refresh succeeded, if one has, and
+/// `every` how long after it the next is due. A `now` earlier than `last`
+/// makes it due: the clock was moved back.
+pub fn refresh_due(last: Option<SystemTime>, every: Duration, now: SystemTime) -> bool {
+    last.is_none_or(|last| {
+        now.duration_since(last)
+            .map_or(true, |passed| passed >= every)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +342,18 @@ mod tests {
         assert_eq!(schedule.start_due(t(0)), Some(Trigger::Start));
         schedule.finished(true, t(1));
         schedule
+    }
+
+    #[test]
+    fn a_refresh_is_due_at_first_then_once_its_interval_has_passed() {
+        assert!(refresh_due(None, INTERVAL, t(0)), "none has succeeded");
+        let last = Some(t(100));
+        assert!(refresh_due(last, Duration::ZERO, t(100)), "every check");
+        let due = 100 + INTERVAL.as_secs();
+        assert!(!refresh_due(last, INTERVAL, t(100)));
+        assert!(!refresh_due(last, INTERVAL, t(due - 1)));
+        assert!(refresh_due(last, INTERVAL, t(due)));
+        assert!(refresh_due(last, INTERVAL, t(99)), "the clock moved back");
     }
 
     #[test]

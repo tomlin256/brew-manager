@@ -141,6 +141,11 @@ Either way, its config, state and logs stay: remove `~/Library/Application Suppo
 # 1 to 24.
 # check_interval_hours = 6
 
+# Hours before a check refreshes Homebrew's taps again, by running brew
+# update: a whole number, 0 to 24; 0 refreshes them on every check. A check
+# between refreshes may miss new versions in third-party taps.
+# refresh_interval_hours = 0
+
 # The brew to run, as an absolute path. Left out, Brew Manager runs
 # /opt/homebrew/bin/brew, else /usr/local/bin/brew.
 # brew_path = "/opt/homebrew/bin/brew"

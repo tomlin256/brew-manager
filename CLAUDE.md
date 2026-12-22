@@ -1,6 +1,6 @@
 # brew-manager
 
-macOS menu bar app: checks Homebrew for outdated formulae and casks on a schedule, shows a `!` beside its menu bar icon while any can be upgraded, and lists them in its menu; its window also searches Homebrew for packages to install. It changes the install only by running `brew upgrade` or `brew install` for the packages you tick in its window and confirm; it never removes a package, and never upgrades or installs one on its own.
+macOS menu bar app: checks Homebrew for outdated formulae and casks on a schedule, shows a `!` beside its menu bar icon while any can be upgraded, and lists them in its menu; its window also searches Homebrew for packages to install. It changes the install only by running `brew upgrade` or `brew install` for the packages you tick in its window and confirm, or opt into Auto-update; it never removes a package, and never upgrades or installs any other on its own, beyond what the `brew update` before a check does itself (below).
 
 Written in Rust.
 
@@ -10,6 +10,7 @@ Written in Rust.
 - `brew upgrade --formula` or `--cask` with no names upgrades every outdated package of that kind. An upgrade's or install's command is built only from a `request::Request`, which holds at least one name and none that starts with `-`.
 - `brew upgrade` and `brew install` ask before they go ahead unless given `--yes`; with no terminal they do not wait for an answer, and `brew upgrade` goes ahead after an extra dry-run pass (Homebrew 7.0.19: `ask.rb`, `install.rb`; 7.0.20: `cmd/install.rb`). The app passes `--yes`.
 - `brew search`, piped, prints bare names, one a line: the formulae, a blank line only when both kinds are found, then the casks. It exits 1 when nothing matches (Homebrew 7.0.20: `cmd/search.rb`, `utils/output.rb`).
+- A check runs plain `brew update` when `refresh_interval_hours` makes it due. Not `--auto-update`, nor `HOMEBREW_AUTO_UPDATE_SECS`, which leads to it: that hides a tap whose fetch failed and exits 0. Rarely, `brew update` installs: `pkgconf` again after a macOS upgrade, or a cask from the tap it moved to (Homebrew 7.0.22: `cmd/update.sh`, `cmd/update-report.rb`).
 - `brew outdated` auto-updates: it refreshes the API data when that is older than 450 s, and runs `brew update --auto-update` once a day. With stdout piped, that update reports on stderr, so stdout holds only the JSON (Homebrew 7.0.19: `Library/Homebrew/utils/auto-update.sh`, `cmd/update-report.rb`).
 - A login item gets launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`): run `brew` by absolute path, never by name.
 

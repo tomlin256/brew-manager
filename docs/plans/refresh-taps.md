@@ -32,7 +32,7 @@ Not measured: how long `brew update` takes. That needs a real run, so it is in t
 
 - **Order.** Config, find brew, `brew update` if due, `brew outdated`, `brew info`. `brew outdated` keeps its arguments and environment. Its own auto-update finds a fresh `FETCH_HEAD` and does nothing.
 - **Due.** `schedule::refresh_due(last, every, now)`: true with no `last`, when `now` is at or past `last + every`, or when `now` is before `last` (the clock was moved back). The worker keeps `last` in memory: the start of the last check whose refresh succeeded. So equal check and refresh intervals refresh on every scheduled check, a failed refresh is tried again at the next check, and an app start refreshes.
-- **Failure.** `Outcome` gets `refresh: Option<Result<(), String>>`, `None` when none ran. A failure leaves the check's result alone and gets a log line of its own: `<UTC> brew update failed: <reason on one line>`. The menu does not show it.
+- **Failure.** `Outcome` gets `refresh: Option<Result<(), String>>`, `None` when none ran. A failure leaves the check's result alone and gets a log line of its own: `<UTC> brew update: failed: <reason on one line>`, as the other runs' lines read. The menu does not show it.
 - **Cancelled.** A refresh cancelled by Quit fails the check as cancelled, and no other brew starts.
 - **Time limit.** The refresh has the check's `Timeouts`, 5 min, to itself. A hung refresh delays the check's answer by up to 5 min and does not fail it.
 - **`--check-once`.** Has no memory of a last refresh, so it always refreshes. A failure goes to stderr, and the exit status still follows the check.
@@ -84,7 +84,7 @@ Done: gate green.
 Needs Rob's go-ahead, since it runs the real `brew update`.
 
 1. `time brew update` twice: the second is the cost when nothing is new. Both go in the Outcome. If the second takes over 30 s, stop and revisit the default with Rob.
-2. `cargo xtask install`, then Check Now: the log shows a good check with no `brew update failed` line, and no `check (HomebrewChanged)` line in the 2 min after, so a refresh does not set off another check.
+2. `cargo xtask install`, then Check Now: the log shows a good check with no `brew update: failed` line, and no `check (HomebrewChanged)` line in the 2 min after, so a refresh does not set off another check.
 3. With a third-party tap installed and its clone behind its remote, Check Now brings the clone up to date. No tap is installed on this Mac now, so Rob taps `tomlin256/tap` first or this waits.
 
 Then the Outcome, and a closing comment on #24.

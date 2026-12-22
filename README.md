@@ -170,6 +170,8 @@ prints what the menu would show, then exits 0, or 1 after a failed check. `--con
 
 ## Development
 
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 The gate, which CI runs on `macos-latest` for each push:
 
 ```sh

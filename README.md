@@ -126,7 +126,7 @@ cargo xtask uninstall
 
 This stops the app and removes it and its LaunchAgent.
 
-Either way, its config, state and log stay: remove `~/Library/Application Support/brew-manager/` and `~/Library/Logs/brew-manager.log` by hand if you want them gone.
+Either way, its config, state and logs stay: remove `~/Library/Application Support/brew-manager/` and `~/Library/Logs/brew-manager.log` and its numbered rolls by hand if you want them gone.
 
 ## Config
 
@@ -147,6 +147,14 @@ Either way, its config, state and log stay: remove `~/Library/Application Suppor
 
 # Whether to post a notification when packages become outdated.
 # notify = true
+
+# Size in MB at which the log rolls: the log becomes brew-manager.log.1, the
+# one before becomes .2, and so on. A whole number, 1 to 1024.
+# log_max_size_mb = 10
+
+# How many rolled logs to keep beside the current one; older ones are
+# removed. A whole number, 0 to 20; 0 keeps none.
+# log_keep = 3
 ```
 
 The app reads the config at each check, and between checks once a minute: a saved change to what it says gets a check, which applies it, within a minute, and Check Now applies it at once. A change to its comments alone gets none.
@@ -160,7 +168,8 @@ A key left out takes the default shown. A file that does not parse, an unknown k
 | `~/Library/Application Support/brew-manager/config.toml` | the config, if you write one, or once you choose Settings…, which makes it |
 | `~/Library/Application Support/brew-manager/config.toml.packages.json` | Ignore, Auto-update and Hide Ignored choices, saved beside the config with `.packages.json` appended to its name |
 | `~/Library/Application Support/brew-manager/state.json` | the packages already reported; remove it, and the next check reports every outdated package again |
-| `~/Library/Logs/brew-manager.log` | a line for each check, each search ("brew search -- fire: 6 formulae, 16 casks", or why it failed), and each `brew upgrade` and `brew install` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. A line it cannot write, as on a full disk, is dropped, and the app goes on. Run from a terminal, the app logs there, and its menu has no Open Log |
+| `~/Library/Logs/brew-manager.log` | a line for each check, each search ("brew search -- fire: 6 formulae, 16 casks", or why it failed), and each `brew upgrade` and `brew install` run, dry-runs included, in UTC, and lines for what the app watches, whether it may post, and, from the bare binary, that sudo prompts are off. The app writes it whether Finder, Login Items or its LaunchAgent starts it, makes it again if it is removed or moved while the app runs, and opens it on Open Log. It rolls before a line when at or past `log_max_size_mb`; a line may take it past the limit. A failed roll or line write is dropped, and the app goes on. Run from a terminal, the app logs there without rolling, and its menu has no Open Log |
+| `~/Library/Logs/brew-manager.log.1` … `.N` | older logs, newest first, up to `log_keep` |
 
 ## Command line
 

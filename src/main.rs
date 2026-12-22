@@ -199,9 +199,15 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let config_file = paths.config_file();
+            if let Ok(path) = &config_file
+                && let Ok(config) = config::load(path)
+            {
+                log_file::configure(&config);
+            }
             app::run(
                 worker::Settings {
-                    config_file: paths.config_file(),
+                    config_file,
                     brew_override: paths.brew,
                     timeouts: Timeouts::DEFAULT,
                     clock: worker::Clock::Wall,

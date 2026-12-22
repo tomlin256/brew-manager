@@ -22,14 +22,14 @@
 //! is dropped, and the thread that wrote it goes on. Before it, as in tests,
 //! a line is printed with `eprintln!`, which test harnesses capture.
 
-use crate::sys;
 use crate::worker::utc;
+use crate::{config, sys};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 /// The log file, under the home folder.
@@ -37,10 +37,22 @@ pub const LOG: &str = "Library/Logs/brew-manager.log";
 
 /// What the first line of a log made again says, after its time stamp.
 pub const MADE_AGAIN: &str = "log file made again: the one before was removed or moved";
+pub const ROLLED: &str = "log file rolled";
 
 /// What [`start`] found, once it has run: the log file's path when stderr
 /// is on that file, else `None`.
 static STARTED: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+static ROTATION: Mutex<(u64, u64)> = Mutex::new((
+    config::DEFAULT_LOG_MAX_SIZE_MB * 1024 * 1024,
+    config::DEFAULT_LOG_KEEP,
+));
+
+/// Applies the log settings from a valid config.
+pub fn configure(config: &config::Config) {
+    *ROTATION.lock().unwrap_or_else(|error| error.into_inner()) =
+        (config.log_max_size_mb * 1024 * 1024, config.log_keep);
+}
 
 /// The log file under `home`.
 pub fn path(home: &Path) -> PathBuf {
@@ -124,6 +136,84 @@ pub fn reopen_if_moved(stderr: &impl AsFd, path: &Path, now: SystemTime) -> io::
     Ok(true)
 }
 
+/// Rolls a log at or past `max_bytes`, leaving stderr alone on failure.
+fn roll_if_full(
+    stderr: &impl AsFd,
+    path: &Path,
+    now: SystemTime,
+    max_bytes: u64,
+    keep: u64,
+) -> io::Result<bool> {
+    if File::from(stderr.as_fd().try_clone_to_owned()?)
+        .metadata()?
+        .len()
+        < max_bytes
+    {
+        return Ok(false);
+    }
+
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    let prefix = format!(
+        "{}.",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if let Some(suffix) = name.strip_prefix(&prefix)
+            && let Ok(number) = suffix.parse::<u64>()
+            && number.to_string() == suffix
+            && number >= keep.max(1)
+        {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    for number in (1..keep).rev() {
+        match std::fs::rename(
+            path.with_added_extension(number.to_string()),
+            path.with_added_extension((number + 1).to_string()),
+        ) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let previous = path.with_added_extension("1");
+    let original = stderr.as_fd().try_clone_to_owned()?;
+    std::fs::rename(path, &previous)?;
+    let mut created = false;
+    let result = (|| {
+        let mut log = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(path)?;
+        created = true;
+        let earlier = if keep == 0 {
+            "earlier lines were discarded"
+        } else {
+            "earlier lines are in the rolled logs"
+        };
+        log.write_all(format!("{} {ROLLED}: {earlier}\n", utc(now)).as_bytes())?;
+        sys::redirect(&log, stderr)
+    })();
+    if result.is_err() {
+        if created {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = std::fs::rename(&previous, path);
+    } else if keep == 0
+        && let Err(error) = std::fs::remove_file(&previous)
+    {
+        if sys::redirect(&original, stderr).is_ok() {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::rename(&previous, path);
+        }
+        return Err(error);
+    }
+    result.map(|()| true)
+}
+
 /// Opens the log at `path` with `opener`, which says whether an app opened
 /// it, as Open Log does. First it makes the log again, as [`write`] does, if
 /// `stderr` is no longer open on the file at `path`; then it lets go of
@@ -167,7 +257,11 @@ pub fn write(line: &str) {
     // made again leaves the line to go where stderr is, and Open Log says
     // why; a line that cannot be written is dropped.
     if let Some(path) = recorded {
-        let _ = reopen_if_moved(&stderr, path, SystemTime::now());
+        let now = SystemTime::now();
+        if reopen_if_moved(&stderr, path, now).is_ok() {
+            let (max_bytes, keep) = *ROTATION.lock().unwrap_or_else(|error| error.into_inner());
+            let _ = roll_if_full(&stderr, path, now, max_bytes, keep);
+        }
     }
     let _ = write_line(&mut locked, line);
 }
@@ -338,6 +432,61 @@ mod tests {
         let mut logged = Logged::new();
         logged.write("one\n");
         assert!(!reopen_if_moved(&logged.stderr, &logged.log, at(T)).expect("no error"));
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), "one\ntwo\n");
+    }
+
+    #[test]
+    fn a_full_log_rolls_and_shifts_and_removes_old_logs() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        std::fs::write(logged.log.with_added_extension("1"), "older\n").unwrap();
+        std::fs::write(logged.log.with_added_extension("2"), "oldest\n").unwrap();
+        std::fs::write(logged.log.with_added_extension("8"), "too old\n").unwrap();
+        assert!(roll_if_full(&logged.stderr, &logged.log, at(T), 4, 2).unwrap());
+        assert!(!reopen_if_moved(&logged.stderr, &logged.log, at(T)).unwrap());
+        logged.write("two\n");
+        assert_eq!(read(&logged.log.with_added_extension("1")), "one\n");
+        assert_eq!(read(&logged.log.with_added_extension("2")), "older\n");
+        assert!(!logged.log.with_added_extension("8").exists());
+        assert_eq!(
+            read(&logged.log),
+            "2026-12-09T10:00:00Z log file rolled: earlier lines are in the rolled logs\ntwo\n"
+        );
+    }
+
+    #[test]
+    fn a_log_under_the_limit_is_unchanged() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        assert!(!roll_if_full(&logged.stderr, &logged.log, at(T), 5, 3).unwrap());
+        logged.write("two\n");
+        assert_eq!(read(&logged.log), "one\ntwo\n");
+        assert!(!logged.log.with_added_extension("1").exists());
+    }
+
+    #[test]
+    fn keeping_no_logs_discards_the_old_log_and_backups() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        std::fs::write(logged.log.with_added_extension("1"), "older\n").unwrap();
+        std::fs::write(logged.log.with_added_extension("4"), "oldest\n").unwrap();
+        assert!(roll_if_full(&logged.stderr, &logged.log, at(T), 4, 0).unwrap());
+        logged.write("two\n");
+        assert!(!logged.log.with_added_extension("1").exists());
+        assert!(!logged.log.with_added_extension("4").exists());
+        assert_eq!(
+            read(&logged.log),
+            "2026-12-09T10:00:00Z log file rolled: earlier lines were discarded\ntwo\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_roll_leaves_stderr_on_the_log() {
+        let mut logged = Logged::new();
+        logged.write("one\n");
+        std::fs::create_dir(logged.log.with_added_extension("1")).unwrap();
+        assert!(roll_if_full(&logged.stderr, &logged.log, at(T), 4, 1).is_err());
         logged.write("two\n");
         assert_eq!(read(&logged.log), "one\ntwo\n");
     }

@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in Brew Manager does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please search the [open issues](https://github.com/tomlin256/brew-manager/issues) first.
+
+        **Security problems do not belong here:** see [SECURITY.md](https://github.com/tomlin256/brew-manager/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the menu and choose Upgrade…
+        2. Tick …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Brew Manager version
+      placeholder: "0.3.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How you installed it
+      options:
+        - Homebrew cask
+        - Disk image
+        - From source (cargo xtask install)
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: "macOS 26.2, Apple silicon"
+    validations:
+      required: true
+  - type: input
+    id: homebrew
+    attributes:
+      label: Homebrew version
+      description: The output of `brew --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant lines of the app's log (Open Log, ⌘L, in the menu). Remove anything private first.
+      render: text

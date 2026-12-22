@@ -180,6 +180,7 @@ fn roll_if_full(
         }
     }
     let previous = path.with_added_extension("1");
+    let original = stderr.as_fd().try_clone_to_owned()?;
     std::fs::rename(path, &previous)?;
     let mut created = false;
     let result = (|| {
@@ -201,8 +202,14 @@ fn roll_if_full(
             let _ = std::fs::remove_file(path);
         }
         let _ = std::fs::rename(&previous, path);
-    } else if keep == 0 {
-        let _ = std::fs::remove_file(previous);
+    } else if keep == 0
+        && let Err(error) = std::fs::remove_file(&previous)
+    {
+        if sys::redirect(&original, stderr).is_ok() {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::rename(&previous, path);
+        }
+        return Err(error);
     }
     result.map(|()| true)
 }

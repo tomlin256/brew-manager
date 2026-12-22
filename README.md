@@ -13,6 +13,8 @@ A macOS menu bar app that runs `brew outdated` on a schedule, lists outdated pac
 
 Below the header come the time of the last good check ("Upgrading…" while an upgrade runs, "Installing…" while an install runs) and a Formulae and a Casks submenu, which list each outdated package as `name installed → current`, with "(pinned)" beside a pinned one. Upgrade… (⌘U) opens the window on its Upgrade tab even when everything is up to date; Install… (⌘I) opens it on its Install tab, ready to search; Check Now (⌘R) checks at once; Open Log (⌘L) opens the app's log (see [Files](#files)) in Console, which shows each new line as the app writes it, or in the app you chose for `.log` files, and an alert says why if it cannot; Settings… (⌘,) opens the config (see [Config](#config)) in a text editor, and an alert says why if it cannot; Quit Brew Manager (⌘Q) quits, and asks first while an upgrade or install runs, and so do a logout, a restart, a shutdown and Quit in Activity Monitor.
 
+About Brew Manager… in the status menu or the app's main menu shows the running version and executable path, a link to the repository, and the app's and its crates' licences.
+
 ## The window
 
 The window has two tabs, chosen by the control along its top: Upgrade (Upgrade Homebrew Packages) and Install (Install Homebrew Packages). They share one confirmation and one run's output, so one upgrade or install runs at a time, and the window switches tabs only while it shows a tab's list: not while it asks Homebrew, with the confirmation up, or during a run. Done after a run goes back to the tab it came from.

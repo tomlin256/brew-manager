@@ -31,8 +31,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSScrollView,
-    NSTextView,
+    NSApplication, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSMenu, NSMenuItem,
+    NSScrollView, NSTextView,
 };
 use objc2_foundation::{NSBundle, NSPoint, NSString};
 use std::cell::Cell;
@@ -587,6 +587,9 @@ fn about_window_shows_metadata_and_notices_without_coming_to_the_front(mtm: Main
         view.string().to_string(),
         "Brew Manager 9.8.7\nRunning from: /Applications/Old Brew Manager.app/Contents/MacOS/brew-manager\n\nMIT License\nCopyright (c) 2026 Rob Tomlin\n\nhttps://github.com/tomlin256/brew-manager\n\ncrate one: MIT\ncrate two: Apache-2.0"
     );
+    // Text with no colour of its own draws black, unreadable in dark mode.
+    assert_eq!(view.textColor(), Some(NSColor::textColor()));
+    assert_eq!(view.font(), Some(NSFont::systemFontOfSize(13.0)));
 }
 
 fn the_alerts_say_why_with_one_button(mtm: MainThreadMarker) {

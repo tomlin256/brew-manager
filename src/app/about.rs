@@ -12,8 +12,8 @@
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSFont, NSLinkAttributeName, NSTextView,
-    NSWindow, NSWindowStyleMask,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSLinkAttributeName, NSTextView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL,
@@ -35,6 +35,24 @@ pub fn window(
     );
     let text = format!("{prefix}{REPOSITORY}\n\n{notices}");
     let attributed = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
+    let whole = NSRange::new(0, attributed.length());
+    // The storage takes its attributes from this string alone, not from the
+    // view, and text with no colour draws black. `textColor` follows light and
+    // dark mode.
+    // SAFETY: the font attribute accepts an NSFont and the colour attribute an
+    // NSColor, and the range is the whole string.
+    unsafe {
+        attributed.addAttribute_value_range(
+            NSFontAttributeName,
+            &NSFont::systemFontOfSize(13.0),
+            whole,
+        );
+        attributed.addAttribute_value_range(
+            NSForegroundColorAttributeName,
+            &NSColor::textColor(),
+            whole,
+        );
+    }
     let url = NSURL::URLWithString(&NSString::from_str(REPOSITORY)).expect("the repository URL");
     let range = NSRange::new(
         prefix.encode_utf16().count(),
@@ -56,7 +74,6 @@ pub fn window(
         .expect("a scrollable text view holds a text view");
     view.setEditable(false);
     view.setSelectable(true);
-    view.setFont(Some(&NSFont::systemFontOfSize(13.0)));
     // SAFETY: the text view was created with a text system by AppKit.
     let storage = unsafe { view.textStorage() }.expect("a text view has text storage");
     storage.setAttributedString(&attributed);

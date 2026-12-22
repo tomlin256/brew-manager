@@ -146,6 +146,7 @@ fn checked(brew: Option<PathBuf>) -> Outcome {
     Outcome {
         config: Ok(Config::default()),
         brew,
+        refresh: None,
         result: Ok(Found {
             packages: Vec::new(),
             relations: Ok(Relations::default()),

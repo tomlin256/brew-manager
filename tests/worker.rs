@@ -15,7 +15,7 @@
 //! sender, and joins the thread, so every status it published is in hand and
 //! nothing waits on a timer.
 
-use brew_manager::brew::{Kind, Timeouts};
+use brew_manager::brew::{Kind, RunError, Timeouts};
 use brew_manager::config::Config;
 use brew_manager::relations::Key;
 use brew_manager::request::{Ended, Plan, Ran, Request, Verb};
@@ -32,7 +32,8 @@ fn fixtures() -> PathBuf {
 }
 
 /// What a stand-in brew does when run: `json`, `exit` and `stderr` for
-/// `brew outdated`, and `block`, a FIFO that a blocked `brew outdated`
+/// `brew outdated`, `update_exit`, `update_stderr` and `update_block` the same
+/// for `brew update`, and `block`, a FIFO that a blocked `brew outdated`
 /// writes its pids to (`""` for none); `info` (a fixture, or `""` for no
 /// output) and
 /// `info_exit` for `brew info`; `dry_run_exit` for `brew upgrade --dry-run`
@@ -48,6 +49,9 @@ struct Stand<'a> {
     json: &'a str,
     exit: u8,
     stderr: &'a str,
+    update_exit: u8,
+    update_stderr: &'a str,
+    update_block: &'a str,
     block: &'a str,
     info: &'a str,
     info_exit: u8,
@@ -65,6 +69,9 @@ const EMPTY: Stand<'static> = Stand {
     json: "outdated-empty.json",
     exit: 0,
     stderr: "",
+    update_exit: 0,
+    update_stderr: "",
+    update_block: "",
     block: "",
     info: "info-installed.json",
     info_exit: 0,
@@ -100,6 +107,8 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
     let (search_formula, found) = (fixture(stand.search_formula), fixture(stand.found));
     let script = format!(
         "#!/bin/sh\nFAKE_BREW_JSON='{}' FAKE_BREW_EXIT={} FAKE_BREW_STDERR='{}' \
+         FAKE_BREW_UPDATE_EXIT={} FAKE_BREW_UPDATE_STDERR='{}' \
+         FAKE_BREW_UPDATE_BLOCK='{}' \
          FAKE_BREW_BLOCK='{}' FAKE_BREW_INFO_JSON='{info}' FAKE_BREW_INFO_EXIT={} \
          FAKE_BREW_DRY_RUN_EXIT={} FAKE_BREW_FAIL='{}' FAKE_BREW_RUN_BLOCK='{}' \
          FAKE_BREW_SEARCH='{search}' FAKE_BREW_SEARCH_FORMULA='{search_formula}' \
@@ -108,6 +117,9 @@ fn stand_in(dir: &Path, stand: &Stand) -> PathBuf {
         fixtures().join(stand.json).display(),
         stand.exit,
         stand.stderr,
+        stand.update_exit,
+        stand.update_stderr,
+        stand.update_block,
         stand.block,
         stand.info_exit,
         stand.dry_run_exit,
@@ -143,6 +155,18 @@ fn runs(dir: &Path) -> usize {
         .filter(|run| *run == "outdated --json=v2")
         .count()
 }
+
+/// How many times the stand-in in `dir` ran `brew update`.
+fn updates(dir: &Path) -> usize {
+    log(dir).iter().filter(|run| *run == "update").count()
+}
+
+/// A `brew update` that could not fetch a tap.
+const UNFETCHED: Stand<'static> = Stand {
+    update_exit: 1,
+    update_stderr: "Error: Fetching /t failed!",
+    ..RELATED
+};
 
 #[test]
 fn check_reads_the_config_runs_brew_and_hands_over_its_group() {
@@ -228,6 +252,54 @@ fn check_with(dir: &Path, stand: &Stand) -> (worker::Outcome, usize) {
     (outcome, groups)
 }
 
+/// Makes a FIFO in `dir`.
+fn fifo(dir: &Path) -> PathBuf {
+    let fifo = dir.join("pids");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    fifo
+}
+
+#[test]
+fn a_failed_refresh_leaves_the_check_good_and_carries_why() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (outcome, _) = check_with(dir.path(), &UNFETCHED);
+    assert_eq!(
+        outcome.refresh,
+        Some(Err(
+            "brew exited with status 1\nError: Fetching /t failed!".to_owned()
+        ))
+    );
+    assert_eq!(
+        outcome.result.expect("the check succeeds").packages.len(),
+        5
+    );
+}
+
+/// With no time to run at all, a refresh that would never end times out: a
+/// failure that, not being a cancel, a check goes on from.
+#[test]
+fn a_refresh_past_its_time_limit_times_out() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fifo = fifo(dir.path());
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            update_block: fifo.to_str().expect("a UTF-8 path"),
+            ..EMPTY
+        },
+    );
+    let timeouts = Timeouts {
+        run: Duration::ZERO,
+        ..Timeouts::DEFAULT
+    };
+    let error = worker::refresh(&brew, timeouts, |_| {}).expect_err("it times out");
+    assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
+}
+
 fn formula(name: &str) -> Key {
     Key::new(Kind::Formula, name)
 }
@@ -242,9 +314,9 @@ fn a_check_that_finds_packages_reads_their_relations() {
     let (outcome, groups) = check_with(dir.path(), &RELATED);
     assert_eq!(
         log(dir.path()),
-        ["outdated --json=v2", "info --json=v2 --installed"]
+        ["update", "outdated --json=v2", "info --json=v2 --installed"]
     );
-    assert_eq!(groups, 2, "each run's group is handed over");
+    assert_eq!(groups, 3, "each run's group is handed over");
     let found = outcome.result.expect("the check succeeds");
     assert_eq!(found.packages.len(), 5);
     let relations = found.relations.expect("the relations were read");
@@ -265,9 +337,9 @@ fn a_check_that_finds_nothing_still_loads_show_all() {
     let (outcome, groups) = check_with(dir.path(), &EMPTY);
     assert_eq!(
         log(dir.path()),
-        ["outdated --json=v2", "info --json=v2 --installed"]
+        ["update", "outdated --json=v2", "info --json=v2 --installed"]
     );
-    assert_eq!(groups, 2);
+    assert_eq!(groups, 3);
     let found = outcome.result.expect("the check succeeds");
     assert!(found.packages.is_empty());
     assert!(
@@ -701,6 +773,74 @@ fn the_config_interval_applies_from_the_check_that_read_it() {
         "the start's check and one an hour later"
     );
     assert_checks(&heard, 2);
+}
+
+#[test]
+fn by_default_every_check_refreshes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    let inputs = [Input::CheckNow(after(1)), Input::Tick(after(1 + 6 * 3600))];
+    let heard = run_worker(dir.path(), &brew, &inputs);
+    assert_checks(&heard, 3);
+    assert_eq!(updates(dir.path()), 3);
+}
+
+#[test]
+fn a_refresh_waits_for_its_interval() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &EMPTY);
+    write_config(dir.path(), "refresh_interval_hours = 6\n");
+    let inputs = [3600, 6 * 3600].map(|secs| Input::CheckNow(after(secs)));
+    let heard = run_worker(dir.path(), &brew, &inputs);
+    assert_checks(&heard, 3);
+    let check = ["outdated --json=v2", "info --json=v2 --installed"];
+    let refreshed = ["update", check[0], check[1]];
+    assert_eq!(
+        log(dir.path()),
+        [&refreshed[..], &check[..], &refreshed[..]].concat(),
+        "the start, 1 h later, and 6 h after the start"
+    );
+}
+
+#[test]
+fn a_failed_refresh_is_tried_again_at_the_next_check() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brew = stand_in(dir.path(), &UNFETCHED);
+    write_config(dir.path(), "refresh_interval_hours = 6\n");
+    let heard = run_worker(dir.path(), &brew, &[Input::CheckNow(after(60))]);
+    for result in assert_checks(&heard, 2) {
+        assert_eq!(result.failure, None);
+    }
+    assert_eq!(updates(dir.path()), 2);
+}
+
+#[test]
+fn a_cancelled_refresh_fails_the_check_and_runs_nothing_more() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fifo = fifo(dir.path());
+    let brew = stand_in(
+        dir.path(),
+        &Stand {
+            update_block: fifo.to_str().expect("a UTF-8 path"),
+            ..EMPTY
+        },
+    );
+    let (heard_tx, heard) = mpsc::channel();
+    let (input_tx, input_rx) = mpsc::channel::<Input>();
+    let observer = Record::new(heard_tx, NEVER);
+    let worker = worker::Worker::spawn(settings(dir.path(), &brew), input_rx, observer);
+    // Opening the FIFO waits for the refresh to block.
+    let pids = std::fs::read_to_string(&fifo).expect("read the FIFO");
+    assert_eq!(pids.split_whitespace().count(), 2, "{pids:?}");
+    worker.canceller().cancel();
+    drop(input_tx);
+    worker.join().expect("the worker thread ends cleanly");
+    let heard: Vec<Heard> = heard.try_iter().collect();
+    assert_eq!(
+        assert_checks(&heard, 1)[0].failure.as_deref(),
+        Some("cancelled; brew was ended by signal 15")
+    );
+    assert_eq!(log(dir.path()), ["update"]);
 }
 
 #[test]

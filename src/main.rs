@@ -123,6 +123,9 @@ fn check_once(paths: &Paths) -> ExitCode {
             Timeouts::DEFAULT,
             |_| {},
         );
+        if let Some(Err(reason)) = &outcome.refresh {
+            eprintln!("brew-manager: brew update failed: {reason}");
+        }
         status.rules = outcome.config?.rules;
         outcome.result
     });

@@ -247,6 +247,16 @@ pub fn outdated_command(brew: &Path) -> Command {
     command
 }
 
+/// `<brew> update`, ready for [`Run::start`]: fetches Homebrew and its taps.
+/// It exits 1 when a tap cannot be fetched, having updated the rest;
+/// `brew update --auto-update`, which `brew outdated` runs by itself, hides
+/// that.
+pub fn update_command(brew: &Path) -> Command {
+    let mut command = Command::new(brew);
+    command.arg("update");
+    command
+}
+
 /// How long a run may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {

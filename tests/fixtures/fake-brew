@@ -11,6 +11,7 @@
 # A stand-in for Homebrew's brew in brew-manager's tests. It changes nothing.
 # It accepts only these (else it exits 64):
 #
+#   update
 #   outdated --json=v2
 #   info --json=v2 --installed
 #   upgrade --dry-run --formula|--cask NAME...
@@ -30,6 +31,13 @@
 #                          unset, a search's, or an info's with names, adds
 #                          " |" and its HOMEBREW_NO_AUTO_UPDATE, and a
 #                          refused run's is "refused: ARGS"
+#
+# For `update`:
+#
+#   FAKE_BREW_UPDATE_STDERR
+#                          writes this text, and a newline, on stderr
+#   FAKE_BREW_UPDATE_EXIT  exits with this status (default 0)
+#   FAKE_BREW_UPDATE_BLOCK as FAKE_BREW_BLOCK below, in place of the output
 #
 # For `info --json=v2 --installed`:
 #
@@ -97,7 +105,7 @@ refuse() {
   if [ -n "$FAKE_BREW_LOG" ]; then
     echo "refused: $*" >> "$FAKE_BREW_LOG"
   fi
-  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_RUN_BLOCK" "$FAKE_BREW_SEARCH_BLOCK"; do
+  for fifo in "$FAKE_BREW_BLOCK" "$FAKE_BREW_UPDATE_BLOCK" "$FAKE_BREW_RUN_BLOCK" "$FAKE_BREW_SEARCH_BLOCK"; do
     if [ -n "$fifo" ]; then
       echo "unexpected arguments: $*" > "$fifo"
     fi
@@ -124,7 +132,9 @@ block() {
   exit 0
 }
 
-if [ $# -eq 2 ] && [ "$1" = outdated ] && [ "$2" = --json=v2 ]; then
+if [ $# -eq 1 ] && [ "$1" = update ]; then
+  command=update
+elif [ $# -eq 2 ] && [ "$1" = outdated ] && [ "$2" = --json=v2 ]; then
   command=outdated
 elif [ $# -eq 3 ] && [ "$1" = info ] && [ "$2" = --json=v2 ] && [ "$3" = --installed ]; then
   command=info
@@ -226,6 +236,16 @@ fi
 
 if [ -n "$FAKE_BREW_LOG" ]; then
   echo "$*" >> "$FAKE_BREW_LOG"
+fi
+
+if [ "$command" = update ]; then
+  if [ -n "$FAKE_BREW_UPDATE_BLOCK" ]; then
+    block "$FAKE_BREW_UPDATE_BLOCK"
+  fi
+  if [ -n "$FAKE_BREW_UPDATE_STDERR" ]; then
+    printf '%s\n' "$FAKE_BREW_UPDATE_STDERR" >&2
+  fi
+  exit "${FAKE_BREW_UPDATE_EXIT:-0}"
 fi
 
 if [ "$command" = info ]; then

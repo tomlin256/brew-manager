@@ -25,7 +25,7 @@ use crate::config::{self, Config};
 use crate::log_file;
 use crate::relations::{self, Relations};
 use crate::request::{Batch, Ended, Plan, Ran, Request};
-use crate::schedule::{Schedule, Trigger};
+use crate::schedule::{self, Schedule, Trigger};
 use crate::search::{self, Listed, Names, Query, Results, Search};
 use crate::status::Status;
 use std::path::{Path, PathBuf};
@@ -52,14 +52,19 @@ pub struct Outcome {
     pub config: Result<Config, String>,
     /// The brew the check ran, if one was found.
     pub brew: Option<PathBuf>,
+    /// How the check's `brew update` ended, or `None` when none ran or it was
+    /// cancelled. A failure leaves the check to go on with the data Homebrew
+    /// has.
+    pub refresh: Option<Result<(), String>>,
     /// What the check found, or why it failed.
     pub result: Result<Found, String>,
 }
 
 /// One check: reads the config at `config_file`, finds brew (`brew_override`,
-/// else the config's `brew_path`, else Homebrew's standard paths), and runs
-/// `brew outdated --json=v2` under `timeouts`. `brew info --json=v2 --installed`
-/// follows for Show All and the relations among outdated packages; its
+/// else the config's `brew_path`, else Homebrew's standard paths), refreshes
+/// Homebrew's taps ([`refresh`]) whatever the config's `refresh_interval`, as
+/// it knows of no earlier refresh, and runs `brew outdated --json=v2`, each run
+/// under `timeouts`. `brew info --json=v2 --installed` follows for Show All and the relations among outdated packages; its
 /// failure leaves the check good. `started` gets each run's
 /// process group as soon as brew starts, so the caller can cancel it.
 pub fn check(
@@ -68,7 +73,14 @@ pub fn check(
     timeouts: Timeouts,
     started: impl FnMut(brew::Group),
 ) -> Outcome {
-    check_with_config(config_file, brew_override, timeouts, started, |_| {})
+    check_with_config(
+        config_file,
+        brew_override,
+        timeouts,
+        started,
+        |_| {},
+        |_| true,
+    )
 }
 
 fn check_with_config(
@@ -77,6 +89,7 @@ fn check_with_config(
     timeouts: Timeouts,
     mut started: impl FnMut(brew::Group),
     configured: impl FnOnce(&Config),
+    refresh_due: impl FnOnce(&Config) -> bool,
 ) -> Outcome {
     let config = match config::load(config_file) {
         Ok(config) => config,
@@ -84,6 +97,7 @@ fn check_with_config(
             return Outcome {
                 config: Err(error.clone()),
                 brew: None,
+                refresh: None,
                 result: Err(error),
             };
         }
@@ -95,10 +109,25 @@ fn check_with_config(
             return Outcome {
                 config: Ok(config),
                 brew: None,
+                refresh: None,
                 result: Err(error.to_string()),
             };
         }
     };
+    let mut refreshed = None;
+    if refresh_due(&config) {
+        match refresh(&brew, timeouts, &mut started) {
+            Err(RunError::Cancelled(status)) => {
+                return Outcome {
+                    config: Ok(config),
+                    brew: Some(brew),
+                    refresh: None,
+                    result: Err(RunError::Cancelled(status).to_string()),
+                };
+            }
+            ended => refreshed = Some(ended.map_err(|error| error.to_string())),
+        }
+    }
     let result = Run::start(brew::outdated_command(&brew))
         .and_then(|run| {
             started(run.group());
@@ -116,8 +145,22 @@ fn check_with_config(
     Outcome {
         config: Ok(config),
         brew: Some(brew),
+        refresh: refreshed,
         result,
     }
+}
+
+/// Refreshes Homebrew's data, its third-party taps included: `brew update`
+/// under `timeouts`. `started` gets its process group as soon as brew starts,
+/// so the caller can cancel it.
+pub fn refresh(
+    brew: &Path,
+    timeouts: Timeouts,
+    mut started: impl FnMut(Group),
+) -> Result<(), RunError> {
+    start(brew::update_command(brew), &mut started)?
+        .wait(timeouts)
+        .map(|_| ())
 }
 
 /// The brew to run: `brew_override`, else the config's `brew_path`, else
@@ -446,6 +489,8 @@ fn run(
     // What the config said when the last check read it: none before the
     // first check.
     let mut read: Option<Result<Config, String>> = None;
+    // The start of the last check whose refresh succeeded.
+    let mut refreshed: Option<SystemTime> = None;
     loop {
         let now = time_on(settings.clock, input_time);
         // The config is read again at each look: after each check, at each
@@ -458,13 +503,20 @@ fn run(
         if let Some(trigger) = schedule.start_due(now) {
             status.started();
             observer.status(&status);
-            let mut outcome = run_check(settings, running);
+            let mut outcome = run_check(settings, running, |config| {
+                schedule::refresh_due(refreshed, config.refresh_interval, now)
+            });
             read = Some(outcome.config.clone());
             // The check ends before its alerts are decided, so alerts allowed
             // while they are come at or after the end, and get a check of
             // their own (see `Schedule::alerts_allowed`).
             let finished = time_on(settings.clock, now);
             alert(settings, &mut outcome, &mut observer);
+            match &outcome.refresh {
+                Some(Ok(())) => refreshed = Some(now),
+                Some(Err(reason)) => log_file::write(&refresh_log_line(finished, reason)),
+                None => {}
+            }
             log_file::write(&log_line(finished, trigger, &outcome.result));
             if let Ok(config) = &outcome.config {
                 status.rules.clone_from(&config.rules);
@@ -533,8 +585,13 @@ fn run(
     }
 }
 
-/// One check, each brew's process group in `running` while it runs.
-fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
+/// One check, each brew's process group in `running` while it runs. It
+/// refreshes Homebrew's taps if `refresh_due` says so for its config.
+fn run_check(
+    settings: &Settings,
+    running: &Mutex<Option<Group>>,
+    refresh_due: impl FnOnce(&Config) -> bool,
+) -> Outcome {
     let set = |group| *lock(running) = group;
     let outcome = match &settings.config_file {
         Ok(config_file) => check_with_config(
@@ -543,10 +600,12 @@ fn run_check(settings: &Settings, running: &Mutex<Option<Group>>) -> Outcome {
             settings.timeouts,
             |group| set(Some(group)),
             log_file::configure,
+            refresh_due,
         ),
         Err(error) => Outcome {
             config: Err(error.clone()),
             brew: None,
+            refresh: None,
             result: Err(error.clone()),
         },
     };
@@ -775,6 +834,12 @@ fn alert(settings: &Settings, outcome: &mut Outcome, observer: &mut impl Observe
     }
 }
 
+/// The log line for a check's `brew update` that failed for `reason`, in a
+/// check that finished at `at` (UTC).
+fn refresh_log_line(at: SystemTime, reason: &str) -> String {
+    run_log_line(at, "brew update", &format!("failed: {}", one_line(reason)))
+}
+
 /// The log line for a check: when it finished (UTC), why it ran, and what it
 /// found, with why its relations are unknown if they are.
 fn log_line(at: SystemTime, trigger: Trigger, result: &Result<Found, String>) -> String {
@@ -858,6 +923,7 @@ mod tests {
                 Timeouts::DEFAULT,
                 |_| panic!("brew must not run"),
                 |config| applied = Some((config.log_max_size_mb, config.log_keep)),
+                |_| true,
             );
             assert!(outcome.result.is_err());
             assert_eq!(applied, expected);
@@ -921,6 +987,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_is_logged_on_one_line() {
+        assert_eq!(
+            refresh_log_line(
+                at(0),
+                "brew exited with status 1\nError: Fetching /t failed!"
+            ),
+            "1970-01-01T00:00:00Z brew update: failed: brew exited with status 1 | \
+             Error: Fetching /t failed!"
+        );
+    }
+
+    #[test]
     fn run_log_lines_say_what_ran_and_how_it_ended() {
         assert_eq!(
             run_log_line(
@@ -980,7 +1058,7 @@ mod tests {
     #[test]
     fn a_missing_config_file_fails_every_check_with_its_reason() {
         let running = Mutex::new(None);
-        let outcome = run_check(&no_config(), &running);
+        let outcome = run_check(&no_config(), &running, |_| true);
         assert_eq!(outcome.config, Err(NO_HOME.to_owned()));
         assert_eq!(outcome.result, Err(NO_HOME.to_owned()));
     }
@@ -1009,6 +1087,7 @@ mod tests {
         let mut outcome = Outcome {
             config: config::load(&path),
             brew: None,
+            refresh: None,
             result: Ok(Found {
                 packages: vec![Package {
                     kind: Kind::Cask,

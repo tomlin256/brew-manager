@@ -141,6 +141,25 @@ fn check_once_with_a_failing_brew_prints_check_failed_and_exits_1() {
 }
 
 #[test]
+fn check_once_with_a_failed_refresh_says_why_on_stderr_and_exits_0() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out = check_once(
+        &dir.path().join("config.toml"),
+        &[
+            json("outdated-empty.json"),
+            ("FAKE_BREW_UPDATE_EXIT", "1".into()),
+            ("FAKE_BREW_UPDATE_STDERR", "Error: no network".into()),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).starts_with("Up to date\n"));
+    assert_eq!(
+        text(&out.stderr),
+        "brew-manager: brew update failed: brew exited with status 1\nError: no network\n"
+    );
+}
+
+#[test]
 fn check_once_with_a_bad_config_exits_1_naming_the_key() {
     let dir = tempfile::tempdir().expect("temp dir");
     let config = dir.path().join("config.toml");

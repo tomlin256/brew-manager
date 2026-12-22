@@ -25,7 +25,7 @@ Open an issue describing the problem you want solved, not only the solution. For
 
 ## Security issues
 
-Please do not report a security problem in a public issue. Open an issue that asks for a private contact, without details, and we will arrange one.
+Please do not report a security problem in a public issue. Report it privately through GitHub instead: on the repository's [Security tab](https://github.com/tomlin256/brew-manager/security), choose **Report a vulnerability**. Only you and the maintainer can see the report while a fix is prepared.
 
 ## Development setup
 

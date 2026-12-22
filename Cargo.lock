@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "brew-manager"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -683,7 +683,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "plist",
  "serde_json",
